@@ -1,0 +1,8 @@
+HPASSKit
+Copyright 2026 Dawei Zhang
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This repository contains only the positioning and navigation algorithm library.
+It contains no venue maps, survey recordings, evaluation datasets or service
+credentials, and none are licensed here.
