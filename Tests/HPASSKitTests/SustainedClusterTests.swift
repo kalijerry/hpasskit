@@ -50,11 +50,11 @@ final class SustainedClusterTests: XCTestCase {
         for _ in 0..<8 {
             let e = tick(left: 59)
             XCTAssertGreaterThan(e.confidence, l.config.convergedConfidence)
-            XCTAssertFalse(e.converged, "势均力敌不能首锁")
+            XCTAssertFalse(e.converged, "evenly matched clusters must not take the first lock")
         }
-        for _ in 0..<8 { XCTAssertFalse(tick(left: 80, fresh: false).converged, "旧读数不能累积证据") }
-        for _ in 0..<4 { XCTAssertFalse(tick(left: 63).converged, "更新够了、路程还不够") }
-        XCTAssertTrue(tick(left: 63).converged, "优势刚超过 1.5 倍，且距首次合格更新已走 1 m")
+        for _ in 0..<8 { XCTAssertFalse(tick(left: 80, fresh: false).converged, "old readings must not accumulate evidence") }
+        for _ in 0..<4 { XCTAssertFalse(tick(left: 63).converged, "enough updates, but not enough distance yet") }
+        XCTAssertTrue(tick(left: 63).converged, "lead just above 1.5×, and 1 m walked since the first qualifying update")
     }
 
     func testColdLockRequiresThreeFreshUpdatesEvenAfterWalkingFarEnough() {
@@ -70,7 +70,7 @@ final class SustainedClusterTests: XCTestCase {
         // A replayed sample now skips the entire update, including that streak.
         for _ in 0..<4 { XCTAssertFalse(tick(trust: 0.25).converged) }
         XCTAssertFalse(tick().converged)
-        XCTAssertFalse(tick().converged, "已走 1 m，但只有两次合格更新")
+        XCTAssertFalse(tick().converged, "1 m walked, but only two qualifying updates")
         XCTAssertTrue(tick().converged)
     }
 
@@ -87,19 +87,19 @@ final class SustainedClusterTests: XCTestCase {
         XCTAssertNil(e.positionChange)
     }
 
-    /// 25% 留在发布锚点，75% 在墙另一侧 5.5 m 处。全云均值距锚点约 4.125 m，
-    /// 旧全云 RMS 约 4.76 m，虽已覆盖均值，却不足以覆盖最重簇。不能靠挪动锚点来通过。
+    /// 25% stays at the published anchor, 75% sits 5.5 m away across the wall. The whole-cloud mean is about 4.125 m from the anchor;
+    /// the old whole-cloud RMS of about 4.76 m covers the mean but not the heaviest cluster. Moving the anchor must not be a way to pass.
     func testReportedUncertaintyCoversPersistentCloudDisagreement() throws {
         let l = localizer(wall: true)
         l.config.honestUncertainty = true
         l.includeDisplayUncertainty = true
         l.config.reportScaleSigma = 0
-        l.config.corridorHeadingWeight = 0 // 隔离不确定度：两簇权重只由这个固定后验决定。
+        l.config.corridorHeadingWeight = 0 // isolate uncertainty: the two clusters' weights come only from this fixed posterior.
         l.reset(start: Point2(275, 225), spreadCm: 0)
         l.setParticleCloudForTesting { Point2($0 < 25 ? 275 : 825, 225) }
 
         for tick in 1...4 {
-            // 交替开关诊断：不写 track 时也必须使用同一下限。
+            // Toggling diagnostics: the same floor must apply even when no track is written.
             let recording = tick.isMultiple(of: 2)
             let e = l.step(delta: Point2(0, 50), feature: sample, recordDiagnostics: recording)
             XCTAssertEqual(e.updates, tick)
@@ -128,7 +128,7 @@ final class SustainedClusterTests: XCTestCase {
                 XCTAssertNil(e.publicationEvidence)
             }
         }
-        // 两簇重新一致后，下限随分歧消退；纯预测不能沿用上一拍的拒因。
+        // Once the two clusters agree again, the floor fades with the disagreement; pure prediction must not reuse the previous tick's rejection reason.
         let anchor = l.estimate().position
         l.setParticleCloudForTesting { _ in anchor }
         let aligned = l.step(delta: .zero, feature: nil, recordDiagnostics: true)
@@ -177,7 +177,7 @@ final class SustainedClusterTests: XCTestCase {
             for fresh in [true, true, false, true, true, true] {
                 let e = tick(fresh: fresh)
                 XCTAssertTrue(e.converged)
-                XCTAssertEqual(e.position.x, 275, accuracy: 1e-6, "跨 3 m 后即使旧簇很弱，也不能用三次观测走捷径")
+                XCTAssertEqual(e.position.x, 275, accuracy: 1e-6, "after crossing 3 m, three observations must not be a shortcut even if the old cluster is weak")
                 XCTAssertNil(e.positionChange)
             }
             let confirmed = tick()
@@ -208,7 +208,7 @@ final class SustainedClusterTests: XCTestCase {
             l.setParticleCloudForTesting { Point2($0 < 50 ? 450 : 650, y) }
             let e = l.step(delta: Point2(0, 50), feature: sample)
             XCTAssertFalse(walk.isWalkable(e.position))
-            XCTAssertFalse(e.converged, "隔墙的两个合法位置不能合成墙内首锁")
+            XCTAssertFalse(e.converged, "two valid positions across a wall must not merge into a first lock inside the wall")
         }
         // A legal, persistent winner can still lock without resetting the search.
         for i in 0..<5 {

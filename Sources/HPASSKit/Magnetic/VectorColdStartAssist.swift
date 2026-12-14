@@ -35,13 +35,13 @@ public struct VectorPrior {
     public static func decodedIndex(_ data: Data) throws -> [MagneticVectorField.Sample] {
         var r = MapPackage.Reader(data)
         let n = Int(try r.int() as UInt32)
-        guard n <= 4_096, data.count == 4 + n * 20 else { throw MapPackage.PackageError.badFormat("三轴索引") }
+        guard n <= 4_096, data.count == 4 + n * 20 else { throw MapPackage.PackageError.badFormat("3-axis index") }
         var cells: [MagneticVectorField.Sample] = []
         cells.reserveCapacity(n)
         for _ in 0..<n {
             var v = [Double]()
             for _ in 0..<5 { v.append(Double(Float32(bitPattern: try r.int()))) }
-            guard v.allSatisfy(\.isFinite) else { throw MapPackage.PackageError.badFormat("三轴索引") }
+            guard v.allSatisfy(\.isFinite) else { throw MapPackage.PackageError.badFormat("3-axis index") }
             cells.append(.init(p: Point2(v[0], v[1]), field: SIMD3(v[2], v[3], v[4])))
         }
         return cells

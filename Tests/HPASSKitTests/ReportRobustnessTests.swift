@@ -1,20 +1,20 @@
 import XCTest
 @testable import HPASSKit
 
-/// 报的位置稳不稳、报的不确定度诚不诚实：评估器的标定 / 跳点统计（LocalizationEvaluator → EvalReport → tools/lab/lab.py）
+/// Is the reported position stable, is the reported uncertainty honest: the evaluator's calibration / jump statistics (LocalizationEvaluator → EvalReport → tools/lab/lab.py)
 final class ReportRobustnessTests: XCTestCase {
     private func est(_ p: Point2, unc: Double, converged: Bool = true) -> MagneticEstimate {
         MagneticEstimate(position: p, uncertaintyCm: unc, confidence: 1, effectiveRatio: 1, updates: 1, converged: converged)
     }
 
-    /// 相邻两个有把握的点之间估计 / 参考走过的路、> 3 m 的跳；没把握的点打断连续（不算跳，也不算路）；不确定度和误差一一对应
+    /// Path walked by estimate / reference between consecutive confident points, jumps > 3 m; non-confident points break continuity (neither jump nor path); uncertainties pair with errors one to one
     func testEvaluatorPathRatioJumpsAndUncertainty() {
         let ev = LocalizationEvaluator()
         ev.add(estimate: est(Point2(0, 0), unc: 100), reference: Point2(0, 0))
-        ev.add(estimate: est(Point2(0, 20), unc: 100), reference: Point2(0, 20))       // 跟着走 20 cm
-        ev.add(estimate: est(Point2(0, 420), unc: .infinity), reference: Point2(0, 40)) // 跳 4 m，不确定度没报
-        ev.add(estimate: est(Point2(0, 900), unc: 50, converged: false), reference: Point2(0, 60))   // 没把握：打断
-        ev.add(estimate: est(Point2(0, 80), unc: 50), reference: Point2(0, 80))         // 重新开始，不算从 420 跳回来
+        ev.add(estimate: est(Point2(0, 20), unc: 100), reference: Point2(0, 20))       // follows 20 cm
+        ev.add(estimate: est(Point2(0, 420), unc: .infinity), reference: Point2(0, 40)) // jumps 4 m, no uncertainty reported
+        ev.add(estimate: est(Point2(0, 900), unc: 50, converged: false), reference: Point2(0, 60))   // not confident: breaks
+        ev.add(estimate: est(Point2(0, 80), unc: 50), reference: Point2(0, 80))         // restarts, not a jump back from 420
         ev.add(estimate: est(Point2(0, 100), unc: 50), reference: Point2(0, 100))
         XCTAssertEqual(ev.errors.count, 5)
         XCTAssertEqual(ev.uncertainties, [100, 100, -1, 50, 50])
@@ -24,9 +24,9 @@ final class ReportRobustnessTests: XCTestCase {
         XCTAssertEqual(ev.jumps, 1)
     }
 
-    // MARK: - 报的不确定度（MagneticConfig.honestUncertainty / ReportedUncertainty）
+    // MARK: - Reported uncertainty (MagneticConfig.honestUncertainty / ReportedUncertainty)
 
-    /// 沿 x 变化、不重复的磁场（同 TrackingProfileTests）
+    /// A field varying along x without repeats (same as TrackingProfileTests)
     private func g(_ xCm: Double) -> MagneticFeature {
         let x = xCm / 100
         let bz = -42 + 6 * sin(0.9 * x) + 4 * sin(0.37 * x + 1) + 2 * sin(1.7 * x + 0.5)
@@ -34,7 +34,7 @@ final class ReportRobustnessTests: XCTestCase {
         return MagneticFeature(total: (bz * bz + bh * bh).squareRoot(), vertical: bz, horizontal: bh)
     }
 
-    /// 60 m × 4 m 的走廊
+    /// A 60 m × 4 m corridor
     private func corridor() -> MagneticFieldMap {
         let w = 6000.0, h = 400.0, cell = 50.0
         var cells = [MagneticFeature?](), sig = [MagneticFeature?]()
@@ -47,7 +47,7 @@ final class ReportRobustnessTests: XCTestCase {
         return MagneticFieldMap(widthCm: w, heightCm: h, cellCm: cell, cells: cells, sigmas: sig)
     }
 
-    /// 跟踪档、实时冷启动档打开误差模型，按运动来源给步长离散；默认（老的冷启动 / 测试配置）不变
+    /// Tracking and live cold-start profiles enable the error model with step spread by motion source; the default (old cold-start / test config) is unchanged
     func testHonestUncertaintyProfiles() {
         XCTAssertFalse(MagneticConfig().honestUncertainty)
         let pdr = MagneticConfig.tracking(odometry: .pdr), vio = MagneticConfig.tracking(odometry: .vio)
@@ -57,22 +57,22 @@ final class ReportRobustnessTests: XCTestCase {
         XCTAssertEqual(MagneticConfig.liveColdStart(visualOdometry: false).reportScaleSigma, ReportedUncertainty.pdrScaleSigma)
         XCTAssertEqual(MagneticConfig.liveColdStart(visualOdometry: true).reportScaleSigma, ReportedUncertainty.vioScaleSigma)
         XCTAssertTrue(MagneticConfig.liveColdStart(visualOdometry: false).honestUncertainty)
-        // 运动来源中途换了：步长离散跟着换
+        // Motion source changes midway: step spread follows
         let loc = MagneticLocalizer(field: corridor(), config: vio, seed: 3)
         loc.reset(start: Point2(300, 200), spreadCm: TrackingProfile.startSpreadCm)
         loc.setOdometry(.pdr)
         XCTAssertEqual(loc.config.reportScaleSigma, ReportedUncertainty.pdrScaleSigma)
     }
 
-    /// 只改报的数：同一种子、同一段路，打开 / 关掉误差模型，每一步的位置、收敛、置信度都一样；
-    /// 关掉时报的就是簇内散布，打开时不小于簇内散布，而且不小于「步长散布缺口 × 已知起点之后走的路」
+    /// Only the reported number changes: same seed, same path, error model on / off, every step's position, convergence and confidence are identical;
+    /// off reports the in-cluster spread; on reports no less than the in-cluster spread and no less than "step spread gap × path walked since the known start"
     func testHonestUncertaintyOnlyChangesReportedNumber() {
         let map = corridor()
         var off = MagneticConfig.tracking(odometry: .pdr)
         off.honestUncertainty = false
         var on = off
         on.honestUncertainty = true
-        // 粒子不带步长散布：缺口就是整个 σ_真
+        // Particles carry no step spread: the gap is the whole σ_true
         on.initialScaleSigma = 0; on.scaleWalkPerM = 0
         off.initialScaleSigma = 0; off.scaleWalkPerM = 0
         let a = MagneticLocalizer(field: map, config: off, seed: 7)
@@ -86,7 +86,7 @@ final class ReportRobustnessTests: XCTestCase {
         var walked = 0.0
         for _ in 0..<100 {
             truth = truth + step
-            let d = step * 1.08                    // 计步步长多 8%
+            let d = step * 1.08                    // step length 8% long
             walked += d.length
             let ea = a.step(delta: d, feature: g(truth.x))
             let eb = b.step(delta: d, feature: g(truth.x))
@@ -97,18 +97,18 @@ final class ReportRobustnessTests: XCTestCase {
             XCTAssertEqual(ea.uncertaintyCm, ea.clusterUncertaintyCm ?? -1, accuracy: 1e-9)
             XCTAssertEqual(eb.clusterUncertaintyCm ?? -1, ea.uncertaintyCm, accuracy: 1e-9)
             XCTAssertGreaterThanOrEqual(eb.uncertaintyCm, ea.uncertaintyCm)
-            XCTAssertEqual(b.sinceFixCm, walked, accuracy: 1e-6, "已知起点：一直累计走过的推算路程")
+            XCTAssertEqual(b.sinceFixCm, walked, accuracy: 1e-6, "known start: keeps accumulating the dead-reckoned path")
             XCTAssertGreaterThanOrEqual(eb.uncertaintyCm,
                                         ReportedUncertainty.pdrScaleSigma * min(walked, lever) - 1e-6)
         }
-        // 封顶：走了 27 m，补回的那部分按地图外框边长（√(60 m × 4 m) ≈ 15.5 m）算
+        // Cap: after 27 m, the added part is capped at the map bounding-box size (√(60 m × 4 m) ≈ 15.5 m)
         XCTAssertGreaterThan(walked, lever)
         XCTAssertLessThan(b.estimate().uncertaintyCm, ReportedUncertainty.pdrScaleSigma * walked)
         b.reset(start: truth, spreadCm: TrackingProfile.startSpreadCm)
-        XCTAssertEqual(b.sinceFixCm, 0, "重新给起点：从零算")
+        XCTAssertEqual(b.sinceFixCm, 0, "new start: counts from zero")
     }
 
-    /// 粒子自己还留着够大的步长散布（≥ σ_真）时不补：报的就是全部粒子相对报的位置的散布（不小于簇内散布）
+    /// When the particles still keep a large enough step spread (≥ σ_true), nothing is added: the report is the spread of all particles around the reported position (no less than the in-cluster spread)
     func testNoModelTermWhileParticlesKeepScaleSpread() {
         let map = corridor()
         var c = MagneticConfig.tracking(odometry: .pdr)
@@ -122,7 +122,7 @@ final class ReportRobustnessTests: XCTestCase {
         a.reset(start: truth, spreadCm: TrackingProfile.startSpreadCm)
         b.reset(start: truth, spreadCm: TrackingProfile.startSpreadCm)
         let step = Point2(25, 0)
-        for _ in 0..<8 {             // 刚出发，还没被磁场 / 墙收紧
+        for _ in 0..<8 {             // just started, not yet tightened by field / walls
             truth = truth + step
             let ea = a.step(delta: step, feature: g(truth.x)), eb = b.step(delta: step, feature: g(truth.x))
             XCTAssertEqual(ea.uncertaintyCm, eb.uncertaintyCm, accuracy: 1e-9)

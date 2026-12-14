@@ -1,57 +1,57 @@
 import Foundation
 
-/// AR 实景导航的「地图 ↔ ARKit」对齐和显示状态。**只用于显示，不反馈给定位。**
+/// "Map ↔ ARKit" alignment and display state for AR navigation. **Display only; never fed back into positioning.**
 ///
-/// 输入（每次界面刷新，约 5 Hz）：定位引擎给出的地图位置（cm，可为 nil）、定位是否可信、ARKit 相机位置 (x, z)（cm）、
-/// ARKit 跟踪是否正常。输出：一个平滑过的 `MapARTransform`（地图 → ARKit）和当前该显示什么（`Status`）。
+/// Input (every UI refresh, about 5 Hz): the map position from the positioning engine (cm, may be nil), whether positioning is trustworthy, ARKit camera position (x, z) (cm),
+/// whether ARKit tracking is normal. Output: a smoothed `MapARTransform` (map → ARKit) and what to show now (`Status`).
 ///
-/// 做法：
-/// - 旋转 φ：走过的地图轨迹和 ARKit 轨迹做二维 Procrustes（`ARMapRotationFit`，要求最近至少走了 3 m）。
-/// - 平移：map ≈ R(φ)·a + o。o 每次按当前点对算出目标值，再做时间常数 `smoothingSec` 的低通，
-///   这样地磁把位置修正一下，AR 里的路线是滑过去的，不会一跳一跳；差得太远（> `snapCm`，比如重新定位）就直接跳过去。
-/// - 轨迹拟合的残差太大（地图轨迹和 ARKit 轨迹形状对不上）就不显示，回到「再走几步」。
-/// - **对齐后锁住**（2026-12-09 实测「路线不是锁在地上的」）：ARKit 自己在几十米内很稳，晃的是地磁位置（± 1 m）。
-///   所以第一次对齐好以后，平移只按 `lockedSmoothingSec`（10 s）、旋转按 `lockedRotationSec`（4 s）慢慢跟；地磁位置和画面差 3 m 以上、
-///   并且持续 3 s（`relockCm`、`relockAfterSec`，比如重新定位了），才一次跳过去。
+/// Method:
+/// - Rotation φ: 2D Procrustes between the walked map track and the ARKit track (`ARMapRotationFit`, needs at least 3 m walked recently).
+/// - Translation: map ≈ R(φ)·a + o. Each update computes a target o from the current pair and low-passes it with time constant `smoothingSec`,
+///   so when magnetics correct the position, the route in AR glides instead of jumping; when far off (> `snapCm`, e.g. relocalization) it jumps straight there.
+/// - When the track fit residual is too large (map and ARKit track shapes disagree), nothing is shown and it goes back to "walk a few more steps".
+/// - **Locked after alignment** (2026-12-09 field test: "the route is not locked to the floor"): ARKit itself is very stable over tens of metres; it is the magnetic position that wobbles (± 1 m).
+///   So after the first alignment, translation follows slowly with `lockedSmoothingSec` (10 s) and rotation with `lockedRotationSec` (4 s); only when the magnetic position and the view differ by 3 m or more
+///   for 3 s (`relockCm`, `relockAfterSec`, e.g. after relocalization) does it jump at once.
 ///
-/// 只要没对齐、定位不可信、或 ARKit 跟踪不正常，就**不画路线**，只给提示：宁可不画，也不画错。
+/// Whenever not aligned, positioning untrustworthy, or ARKit tracking abnormal, **no route is drawn**, only a hint: better to draw nothing than something wrong.
 public final class ARNavAligner {
     public enum Status: Equatable {
-        /// 还没有位置（定位中）
+        /// No position yet (locating)
         case waitingForFix
-        /// 有位置，在等走够距离算旋转；progress 0…1
+        /// Have a position, waiting to walk far enough for the rotation; progress 0…1
         case walkToAlign(progress: Double)
-        /// 已对齐，可以画路线
+        /// Aligned; the route can be drawn
         case ready
-        /// 定位信号弱 / 位置暂停更新
+        /// Weak positioning signal / position updates paused
         case positionLost
-        /// ARKit 跟踪不正常（太暗、遮挡、晃得太快）
+        /// ARKit tracking abnormal (too dark, occluded, moving too fast)
         case trackingLimited
     }
 
-    /// 低通的时间常数（秒）
+    /// Low-pass time constant (seconds)
     public var smoothingSec = 1.5
-    /// 平移差这么多（cm）以上直接跳过去，不慢慢滑（还没锁住时）
+    /// Translation differences above this (cm) jump straight there instead of gliding (before locking)
     public var snapCm = 500.0
-    /// 锁住后跟随地磁位置的时间常数（秒）
+    /// Time constant (seconds) for following the magnetic position after locking
     public var lockedSmoothingSec = 10.0
-    /// 锁住后旋转的时间常数（秒）：旋转来自最近 10 m 轨迹拟合，本身稳；刚对齐时只走了 3 m、误差几度，要能继续修正
+    /// Rotation time constant (seconds) after locking: rotation comes from a fit of the last 10 m and is stable; right after alignment only 3 m were walked and it is a few degrees off, so it must keep correcting
     public var lockedRotationSec = 4.0
-    /// 锁住后，差这么多（cm）以上……
+    /// After locking, a difference above this (cm)…
     public var relockCm = 300.0
-    /// ……并且持续这么久（秒），才跳过去重新对齐
+    /// …held for this long (seconds) triggers a jump and realignment
     public var relockAfterSec = 3.0
-    /// 轨迹拟合残差（RMS，cm）超过它就认为没对齐
+    /// A track fit residual (RMS, cm) above this means not aligned
     public var maxResidualCm = 150.0
-    /// ARKit 跟踪不正常持续这么久（秒）才算 trackingLimited（偶尔一帧不正常不闪）
+    /// ARKit tracking abnormal for this long (seconds) before trackingLimited (a single abnormal frame does not flash)
     public var trackingGraceSec = 1.0
 
     public let rotFit = ARMapRotationFit()
 
     public private(set) var status: Status = .waitingForFix
-    /// 平滑过的变换（地图 → ARKit）；status == .ready 时才该用来画路线
+    /// Smoothed transform (map → ARKit); only use it to draw the route when status == .ready
     public private(set) var transform: MapARTransform?
-    /// 最近一次轨迹拟合的残差（cm）
+    /// Residual of the latest track fit (cm)
     public private(set) var residualCm: Double?
 
     private var phi: Double?
@@ -59,7 +59,7 @@ public final class ARNavAligner {
     private var lastT: Double?
     private var badTrackingSince: Double?
     private var recent: [(a: Point2, m: Point2)] = []
-    /// 已经对齐过一次（锁住）
+    /// Aligned once already (locked)
     public private(set) var locked = false
     private var farSince: Double?
 
@@ -79,13 +79,13 @@ public final class ARNavAligner {
         farSince = nil
     }
 
-    /// 喂一次数据，返回新的状态。
+    /// Feeds one update and returns the new status.
     /// - Parameters:
-    ///   - tSec: 单调时间（秒）
-    ///   - map: 引擎当前显示的位置（cm）；nil = 还没定位
-    ///   - positionTrusted: 定位可信（不是「信号弱 / 暂停」）
-    ///   - ar: ARKit 相机位置 (x, z)（cm）；nil = 还没有帧
-    ///   - trackingNormal: ARKit 跟踪状态是 normal
+    ///   - tSec: monotonic time (seconds)
+    ///   - map: position currently shown by the engine (cm); nil = not located yet
+    ///   - positionTrusted: positioning is trustworthy (not "weak signal / paused")
+    ///   - ar: ARKit camera position (x, z) (cm); nil = no frame yet
+    ///   - trackingNormal: ARKit tracking state is normal
     @discardableResult
     public func update(tSec: Double, map: Point2?, positionTrusted: Bool, ar: Point2?, trackingNormal: Bool) -> Status {
         let dt = lastT.map { max(0, min(tSec - $0, 2)) } ?? 0
@@ -98,14 +98,14 @@ public final class ARNavAligner {
             return status
         }
         if trackingNormal {
-            // 只在 ARKit 跟踪正常时收点对：跟踪不正常时 ARKit 位置会漂
+            // Collect pairs only while ARKit tracking is normal: ARKit positions drift otherwise
             rotFit.add(ar: a, map: m)
             recent.append((a, m))
             if recent.count > 150 { recent.removeFirst(recent.count - 150) }
         }
         if let newPhi = rotFit.phi {
             if let p = phi {
-                // 旋转也平滑：每秒最多跟上差值的 1 − e^(−dt/τ)
+                // Rotation is smoothed too: each second it catches up at most 1 − e^(−dt/τ) of the difference
                 let d = atan2(sin(newPhi - p), cos(newPhi - p))
                 phi = p + d * blend(dt, tau: locked ? lockedRotationSec : smoothingSec)
             } else {
@@ -123,7 +123,7 @@ public final class ARNavAligner {
         if let o = offset {
             let gap = o.distance(to: target)
             if locked {
-                // 锁住：差得多且持续够久才跳，否则慢慢跟
+                // Locked: jump only when far off for long enough, otherwise follow slowly
                 if gap > relockCm { farSince = farSince ?? tSec } else { farSince = nil }
                 if let f = farSince, tSec - f >= relockAfterSec {
                     offset = target
@@ -140,7 +140,7 @@ public final class ARNavAligner {
             offset = target
         }
         let o = offset!
-        // 地图 → ARKit：pRef = R a + o 与 aRef = a 是同一点
+        // Map → ARKit: pRef = R a + o and aRef = a are the same point
         transform = MapARTransform(pRef: ra + o, aRef: a, phi: phi)
         residualCm = fitResidual(phi: phi)
 
@@ -161,7 +161,7 @@ public final class ARNavAligner {
         tau <= 0 ? 1 : 1 - exp(-dt / tau)
     }
 
-    /// 最近点对在当前旋转下的形状残差（各自去均值后的 RMS），不受平移影响。
+    /// Shape residual of recent pairs under the current rotation (RMS after removing each side's mean), unaffected by translation.
     private func fitResidual(phi: Double) -> Double? {
         guard recent.count >= 8 else { return nil }
         let n = Double(recent.count)
@@ -179,9 +179,9 @@ public final class ARNavAligner {
     }
 }
 
-/// 在路线上从当前位置往前截一段（cm）给 AR 画：只画前方这一段，远处的路线穿墙乱画反而误导。
+/// Cuts a piece of the route ahead of the current position (cm) for AR drawing: only the stretch ahead is drawn, since far route segments drawn through walls mislead.
 public enum RouteAhead {
-    /// 把 `p` 投影到折线上，返回从投影点开始、往前 `lengthCm` 的一段折线（含投影点）。少于 2 个点返回空。
+    /// Projects `p` onto the polyline and returns the piece starting at the projection and extending `lengthCm` ahead (including the projection). Empty with fewer than 2 points.
     public static func slice(_ pts: [Point2], from p: Point2, lengthCm: Double) -> [Point2] {
         guard pts.count >= 2 else { return [] }
         var best = (seg: 0, t: 0.0, d: Double.infinity)

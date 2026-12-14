@@ -1,11 +1,11 @@
 import XCTest
 @testable import HPASSKit
 
-/// 气压楼层检测：合成 4 Hz 的相对高度（噪声 σ 0.1 m）和 1.8 Hz 的步，
-/// 场景之间只差「垂直速度」和「这段有没有在走路」。Python 镜像实现上每个场景跑过 200 个随机种子，结果都一致。
+/// Barometric floor detection: synthetic 4 Hz relative altitude (noise σ 0.1 m) and 1.8 Hz steps;
+/// scenarios differ only in vertical speed and whether the user is walking. A Python mirror ran each scenario with 200 random seeds and all agreed.
 final class FloorDetectorTests: XCTestCase {
 
-    /// (时长 s, 垂直速度 m/s, 是否在走)
+    /// (duration s, vertical speed m/s, walking or not)
     private typealias Segment = (dur: Double, v: Double, walking: Bool)
 
     private func run(_ segs: [Segment], seed: UInt64 = 1, noise: Double = 0.1,
@@ -70,7 +70,7 @@ final class FloorDetectorTests: XCTestCase {
         XCTAssertLessThan(fd.changes.first?.peakSpeed ?? 1, 0.6)
     }
 
-    /// 开门 / 空调造成的气压跳动、1.5 m 的夹层台阶都不算换层。
+    /// Pressure jumps from doors / air conditioning and a 1.5 m mezzanine step are not floor changes.
     func testDoorBlipAndMezzanineIgnored() {
         let blip = run([(10, 0, true), (0.25, 1.6, true), (20, 0, true), (0.25, -1.6, true), (20, 0, true)])
         XCTAssertEqual(blip.floor, 0)
@@ -79,7 +79,7 @@ final class FloorDetectorTests: XCTestCase {
         XCTAssertEqual(mezz.floor, 0)
     }
 
-    /// 天气：一小时气压降 1 hPa（约 8 m 的「假高度」），人一直在同层走动，不应换层。
+    /// Weather: pressure drops 1 hPa in an hour (about 8 m of "fake altitude") while the user walks on the same floor: no floor change.
     func testWeatherDriftDoesNotChangeFloor() {
         let fd = run([(3600, 0, true)], pressure: true, driftHPaPerS: -1.0 / 3600)
         XCTAssertEqual(fd.floor, 0)
@@ -95,9 +95,9 @@ final class FloorDetectorTests: XCTestCase {
     func testSetFloorAndOutOfOrderSamples() {
         let fd = FloorDetector(startFloor: 3)
         XCTAssertNil(fd.addRelativeAltitude(tMs: 1000, meters: 0))
-        XCTAssertNil(fd.addRelativeAltitude(tMs: 900, meters: 50))      // 时间倒退，忽略
+        XCTAssertNil(fd.addRelativeAltitude(tMs: 900, meters: 50))      // time went backwards, ignored
         XCTAssertEqual(fd.altitudeM, 0, accuracy: 1e-9)
-        XCTAssertNil(fd.addPressure(tMs: 2000, hPa: 5))                  // 不合理的气压，忽略
+        XCTAssertNil(fd.addPressure(tMs: 2000, hPa: 5))                  // implausible pressure, ignored
         fd.setFloor(-2)
         XCTAssertEqual(fd.floor, -2)
     }

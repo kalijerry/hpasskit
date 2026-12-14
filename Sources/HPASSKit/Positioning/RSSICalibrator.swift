@@ -1,16 +1,16 @@
 import Foundation
 
-/// 跨机型 RSSI 线性校正的拟合结果。`rssi_db ≈ scale * rssi_device + offset`
+/// Fit result of the cross-device linear RSSI correction. `rssi_db ≈ scale * rssi_device + offset`
 public struct RSSICalibration {
     public var scale: Double
     public var offset: Double
-    /// 最优参数下的一致性得分（越大越好；这里是平均单货架 log 似然，≤0）
+    /// Consistency score at the best parameters (larger is better; here the mean per-shelf log likelihood, ≤0)
     public var score: Double
-    /// 未校正（scale=1, offset=0）时的同一指标，用来判断校正到底有没有用
+    /// The same metric without correction (scale=1, offset=0), to judge whether correction helps at all
     public var scoreBefore: Double
-    /// 参与拟合的时间窗个数
+    /// Number of time windows used in the fit
     public var samples: Int
-    /// 最优 scale 下的 offset-得分曲线，可直接画图看是否有明确极值
+    /// Offset-score curve at the best scale, ready to plot to see whether there is a clear optimum
     public var curve: [(offset: Double, score: Double)]
 
     public init(scale: Double, offset: Double, score: Double, scoreBefore: Double,
@@ -24,19 +24,19 @@ public struct RSSICalibration {
     }
 }
 
-/// 不重采指纹库的前提下，用新机型录的数据拟合 (scale, offset)。
+/// Fits (scale, offset) from data recorded with a new device model without re-collecting the fingerprint database.
 ///
-/// 方法：网格搜索最大化「校正后读数与指纹库区间的平均一致性」。
-/// 一致性用的是和定位同一套的截断高斯 log 似然，但**关掉漏检/意外惩罚** ——
-/// 那些惩罚与 offset 无关（货架是否被扫到不取决于线性变换），只会给目标函数加常数，
-/// 还会把曲线整体压低、不便于判断极值是否显著。
-/// z 截断也放宽到 6σ，否则大偏差区段会饱和成平台、梯度消失。
+/// Method: grid search maximizing "mean consistency of corrected readings with the fingerprint database ranges".
+/// Consistency uses the same truncated Gaussian log likelihood as positioning, but **with the miss / surprise penalties off**:
+/// those penalties do not depend on offset (whether a shelf is seen does not depend on a linear transform); they only add constants to the objective
+/// and lower the whole curve, making it harder to judge whether the optimum is significant.
+/// The z truncation is also widened to 6σ; otherwise large-offset regions saturate into a plateau and the gradient vanishes.
 ///
-/// 实现上有一个关键简化：聚合（同标签取均值 → 同货架取最大）对正仿射变换是可交换的，
-/// 所以只需在 (1,0) 下聚合一次，之后对聚合值做 scale/offset 变换即可，和逐次重聚合完全等价。
+/// One key simplification: aggregation (mean per tag → max per shelf) commutes with positive affine transforms,
+/// so we aggregate once at (1,0) and then apply scale/offset to the aggregated values, exactly equivalent to re-aggregating each time.
 public enum RSSICalibrator {
 
-    // 搜索网格
+    // Search grid
     private static let offsetMin = -25.0
     private static let offsetMax = 25.0
     private static let offsetStep = 0.25
@@ -48,16 +48,16 @@ public enum RSSICalibrator {
         FPScoreParams(sigmaFloor: 3.0, maxZ: 6.0, evidenceCap: 1.0, usePenalties: false)
     }
 
-    /// 一个参与拟合的单元：一个时间窗的聚合观测 + 可选的已知点位。
+    /// One unit in the fit: the aggregated observation of one time window + an optional known point.
     private struct Unit {
         var obs: [FPObservation]
-        /// 已知点位在索引里的下标；nil 表示未知（盲标定）
+        /// Index of the known point in the index; nil means unknown (blind calibration)
         var truth: Int?
     }
 
-    // MARK: 已知点位
+    // MARK: Known points
 
-    /// 在已知指纹点上静止录制的数据（pointId → 读数）。
+    /// Data recorded standing still on known fingerprint points (pointId → readings).
     public static func fit(readingsByPoint: [String: [BLEReading]], points: [FingerprintPoint],
                            tagToShelf: [String: String], fitScale: Bool = false) -> RSSICalibration {
         let index = FPPointIndex(points: points, tagToShelf: tagToShelf, missExpectThreshold: -80)
@@ -73,11 +73,11 @@ public enum RSSICalibrator {
         return search(units: units, index: index, fitScale: fitScale)
     }
 
-    // MARK: 盲标定
+    // MARK: Blind calibration
 
-    /// 边走边录、位置未知：每个时间窗取「最佳匹配点」的一致性，再对窗求平均。
-    /// 这是 profile likelihood（把未知位置当作每窗的 nuisance 参数取极大）的做法，
-    /// 前提是走过的区域确实被指纹库覆盖。
+    /// Recorded while walking at unknown positions: each time window takes the consistency of its "best matching point", then averaged over windows.
+    /// This is the profile likelihood approach (maximizing over the unknown position as a per-window nuisance parameter);
+    /// it assumes the walked area really is covered by the fingerprint database.
     public static func fitBlind(readings: [BLEReading], points: [FingerprintPoint],
                                 tagToShelf: [String: String], windowMs: Int64 = 1500) -> RSSICalibration {
         let index = FPPointIndex(points: points, tagToShelf: tagToShelf, missExpectThreshold: -80)
@@ -90,7 +90,7 @@ public enum RSSICalibrator {
         return search(units: units, index: index, fitScale: false)
     }
 
-    // MARK: - 内部
+    // MARK: - Internals
 
     private static func splitWindows(_ readings: [BLEReading], windowMs: Int64) -> [[BLEReading]] {
         guard !readings.isEmpty else { return [] }
@@ -112,7 +112,7 @@ public enum RSSICalibrator {
         return out
     }
 
-    /// 给定 (scale, offset)，算所有单元的平均一致性。
+    /// Mean consistency over all units for a given (scale, offset).
     private static func evaluate(_ units: [Unit], _ index: FPPointIndex,
                                  scale: Double, offset: Double) -> Double {
         guard !units.isEmpty, index.count > 0 else { return 0 }
@@ -173,7 +173,7 @@ public enum RSSICalibrator {
             }
         }
 
-        // 只画最优 scale 下的切片曲线
+        // Only plot the slice at the best scale
         var curve: [(offset: Double, score: Double)] = []
         curve.reserveCapacity(offsets.count)
         for off in offsets {

@@ -71,9 +71,9 @@ final class MagneticVectorFieldTests: XCTestCase {
     }
 
     func testPackageCarriesVectorField() throws {
-        try XCTSkipUnless(MapPackage.compressionAvailable, "地图包压缩只在苹果平台和 Linux 可用")
+        try XCTSkipUnless(MapPackage.compressionAvailable, "map package compression is only available on Apple platforms and Linux")
         let field = try XCTUnwrap(MagneticVectorField.build(surveys: [[walk()], [walk(offsetCm: 10)]], walkable: room()))
-        let meta = MapPackage.Meta(id: "room_x", name: "办公室", kind: "room", version: 1)
+        let meta = MapPackage.Meta(id: "room_x", name: "Office", kind: "room", version: 1)
         let pkg = try MapPackage.encode(meta: meta, mapJSON: Data("{}".utf8), field: nil, ble: nil, worldMap: nil,
                                         vectorField: field)
         let c = try MapPackage.decode(pkg)
@@ -109,7 +109,7 @@ final class MagneticVectorFieldTests: XCTestCase {
             XCTAssertEqual(x.field.x, y.field.x, accuracy: 1e-4)
         }
         XCTAssertThrowsError(try VectorPrior.decodedIndex(Data([1, 0, 0, 0])))
-        try XCTSkipUnless(MapPackage.compressionAvailable, "地图包压缩只在苹果平台和 Linux 可用")
+        try XCTSkipUnless(MapPackage.compressionAvailable, "map package compression is only available on Apple platforms and Linux")
         let meta = MapPackage.Meta(id: "room", name: "room", kind: "room", version: 1)
         let data = try MapPackage.encode(meta: meta, mapJSON: Data("{}".utf8), field: nil, ble: nil, worldMap: nil,
                                          vectorField: field, vectorIndex: prior.indexCells)

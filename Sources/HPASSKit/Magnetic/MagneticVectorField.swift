@@ -337,20 +337,20 @@ extension MagneticVectorField {
         let cell = Double(Float32(bitPattern: try r.int()))
         let cols = Int(try r.int() as UInt32), rows = Int(try r.int() as UInt32)
         guard cell == cellCm, cols >= 2, rows >= 2, rows <= 1_000_000 / cols else {
-            throw MapPackage.PackageError.badFormat("三轴磁图尺寸")
+            throw MapPackage.PackageError.badFormat("3-axis map size")
         }
         let n = Int(try r.int() as UInt32)
         let patchCount = (rows - 1) * (cols - 1)
-        guard n <= patchCount else { throw MapPackage.PackageError.badFormat("三轴磁图格数") }
+        guard n <= patchCount else { throw MapPackage.PackageError.badFormat("3-axis map cell count") }
         var supported = [Bool](repeating: false, count: patchCount)
         for _ in 0..<n {
             let k = Int(try r.int() as UInt32)
-            guard k < patchCount else { throw MapPackage.PackageError.badFormat("三轴磁图格子下标越界") }
+            guard k < patchCount else { throw MapPackage.PackageError.badFormat("3-axis map cell index out of range") }
             supported[k] = true
         }
         let nodes = [SIMD3<Double>](repeating: .zero, count: rows * cols)
         guard var field = MagneticVectorField(columns: cols, rows: rows, nodes: nodes, supported: supported) else {
-            throw MapPackage.PackageError.badFormat("三轴磁图")
+            throw MapPackage.PackageError.badFormat("3-axis map")
         }
         var values = nodes
         for k in field.usedNodeIndices {

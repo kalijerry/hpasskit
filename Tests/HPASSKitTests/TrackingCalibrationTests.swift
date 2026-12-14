@@ -1,10 +1,10 @@
 import XCTest
 @testable import HPASSKit
 
-/// 跟踪似然的地图标定（TrackingCalibration）和「每个粒子自己估偏移」的似然（MagneticConfig.particleOffsetFilter / particleOffsetFromMap）。
+/// Map calibration of the tracking likelihood (TrackingCalibration) and the "each particle estimates its own offset" likelihood (MagneticConfig.particleOffsetFilter / particleOffsetFromMap).
 final class TrackingCalibrationTests: XCTestCase {
 
-    /// 两个方向都有米级起伏的磁场（单位 m），30 m 见方
+    /// A field with metre-scale undulation in both directions (units m), 30 m square
     private func g(_ p: Point2) -> MagneticFeature {
         let x = p.x / 100, y = p.y / 100
         let bz = -42 + 6 * sin(0.9 * x + 0.3 * y) + 4 * sin(0.37 * x + 1.1 * y + 1) + 2 * sin(1.7 * x - 0.8 * y + 0.5)
@@ -25,7 +25,7 @@ final class TrackingCalibrationTests: XCTestCase {
         return MagneticFieldMap(widthCm: w, heightCm: h, cellCm: cell, cells: cells, sigmas: sig)
     }
 
-    /// 留出会话：横竖各几条 25 m 的直线，每 50 cm 一个读数 = 真值场 + 会话整体偏移 + 慢漂（随机游走）+ 白噪声
+    /// Held-out session: several 25 m straight lines each way, one reading per 50 cm = true field + session offset + slow drift (random walk) + white noise
     private func sequences(truth: (Point2) -> MagneticFeature, noiseUT: Double, seed: UInt64) -> [[TrackingCalibration.Sample]] {
         var rng = MagRNG(seed: seed)
         var out: [[TrackingCalibration.Sample]] = []
@@ -46,7 +46,7 @@ final class TrackingCalibrationTests: XCTestCase {
         return out
     }
 
-    /// 地图准、读数噪声和模型相符：标出的温度小（滤波器可以放心用）；读数噪声比模型大得多（模型过度自信）：温度明显变大
+    /// Accurate map, reading noise matching the model: low calibrated temperature (the filter can trust it); reading noise much larger than the model (overconfident model): clearly higher temperature
     func testCalibrationTracksModelMisfit() throws {
         let f = field(g)
         let clean = try XCTUnwrap(TrackingCalibration.calibrate(folds: [.init(field: f, sequences: sequences(truth: g, noiseUT: 1, seed: 3))]))
@@ -54,8 +54,8 @@ final class TrackingCalibrationTests: XCTestCase {
         XCTAssertTrue(clean.perDistance.allSatisfy { $0.meanLLRLower > 0 && $0.meanLLRLower < $0.meanLLR && $0.windows >= TrackingCalibration.minWindows })
         XCTAssertLessThanOrEqual(clean.temperature, TrackingCalibration.maxTemperature)
         XCTAssertGreaterThanOrEqual(clean.temperature, 1)
-        // 参考轨迹本身差 1～2 m、沿路慢慢变（像公开数据集按稀疏路标插值的「真值」）：图在参考位置上和读数对不上，
-        // 平移 d 的比较大半是噪声，模型过度自信 → 温度大得多（或者干脆标不出来）
+        // The reference track itself is off by 1–2 m, varying slowly along the way (like public-dataset "truth" interpolated from sparse landmarks): the map at the reference positions disagrees with readings,
+        // comparisons at shift d are mostly noise, the model is overconfident → much higher temperature (or no calibration at all)
         let shifted = sequences(truth: g, noiseUT: 1, seed: 3).map { seq in
             seq.enumerated().map { k, s in
                 TrackingCalibration.Sample(feature: s.feature,
@@ -63,10 +63,10 @@ final class TrackingCalibrationTests: XCTestCase {
             }
         }
         let noisy = TrackingCalibration.calibrate(folds: [.init(field: f, sequences: shifted)])
-        XCTAssertGreaterThan(noisy?.temperature ?? .infinity, clean.temperature * 2, "参考位置不准时温度没变大")
+        XCTAssertGreaterThan(noisy?.temperature ?? .infinity, clean.temperature * 2, "temperature did not rise with an inaccurate reference")
     }
 
-    /// 图上没有米级信息（处处一样）：平移不改变似然，标不出来；序列太短（窗口不够）也标不出来
+    /// No metre-scale information on the map (uniform): shifting does not change the likelihood, no calibration; too short a sequence (not enough windows) also gives none
     func testUninformativeOrTooShortGivesNoCalibration() {
         let flat = field { _ in MagneticFeature(total: 48, vertical: -40, horizontal: 26) }
         XCTAssertNil(TrackingCalibration.calibrate(folds: [.init(field: flat, sequences: sequences(truth: g, noiseUT: 1, seed: 5))]))
@@ -75,28 +75,28 @@ final class TrackingCalibrationTests: XCTestCase {
         XCTAssertNil(TrackingCalibration.calibrate(folds: []))
     }
 
-    /// 地图标定只在计步跟踪、温度不超过上限、地磁权重没被钉死时打开粒子偏移似然；显式开关不看地图
+    /// Map calibration enables the particle offset likelihood only for step tracking, temperature within the cap, and magnetic weight not pinned; the explicit switch ignores the map
     func testParticleOffsetFromMapGating() {
         var f = field(g)
         func temp(_ cfg: MagneticConfig) -> Double? { MagneticLocalizer(field: f, config: cfg, seed: 1).particleOffsetTemperatureInUse }
         let pdr = MagneticConfig.tracking(odometry: .pdr)
         XCTAssertTrue(pdr.particleOffsetFromMap)
         XCTAssertFalse(pdr.particleOffsetFilter)
-        XCTAssertNil(temp(pdr), "没标定的图照旧")
+        XCTAssertNil(temp(pdr), "uncalibrated maps unchanged")
         f.trackingTemperature = 3.5
         XCTAssertEqual(temp(pdr), 3.5)
-        XCTAssertNil(temp(.tracking(odometry: .vio)), "视觉里程计照旧")
-        XCTAssertNil(temp(MagneticConfig()), "冷启动 / 默认配置照旧")
+        XCTAssertNil(temp(.tracking(odometry: .vio)), "visual odometry unchanged")
+        XCTAssertNil(temp(MagneticConfig()), "cold-start / default config unchanged")
         var pinned = pdr
         pinned.pinnedConvergedMagWeight = 0
-        XCTAssertNil(temp(pinned), "钉死地磁权重的配置档（Wi-Fi 冷启动）照旧")
+        XCTAssertNil(temp(pinned), "profiles with pinned magnetic weight (Wi-Fi cold start) unchanged")
         f.trackingTemperature = TrackingCalibration.maxTemperature + 1
-        XCTAssertNil(temp(pdr), "温度超过上限：图上信息太少，照旧")
+        XCTAssertNil(temp(pdr), "temperature above the cap: too little information on the map, unchanged")
         var explicit = MagneticConfig.tracking(odometry: .vio)
         explicit.particleOffsetFilter = true
         explicit.particleOffsetTemperature = 2
         XCTAssertEqual(temp(explicit), 2)
-        // 运动来源换成计步就打开、换回视觉里程计就关
+        // Switching the motion source to steps turns it on, back to visual odometry turns it off
         f.trackingTemperature = 3.5
         let loc = MagneticLocalizer(field: f, config: .tracking(odometry: .vio), seed: 1)
         XCTAssertNil(loc.particleOffsetTemperatureInUse)
@@ -106,8 +106,8 @@ final class TrackingCalibrationTests: XCTestCase {
         XCTAssertNil(loc.particleOffsetTemperatureInUse)
     }
 
-    /// 步长偏大 10%（纯推算 25 m 后差 2.5 m）：地图标定过时粒子偏移似然把位置拉回来；同一张图不带标定（原来的似然）纠得慢得多。
-    /// 偏移估计（粒子偏移的加权平均）沿路随机游走（每 50 cm 方差 16 µT²），会吸收几 µT 的局部地图差，只要求大致对。
+    /// Step length 10% long (2.5 m off after 25 m of pure dead reckoning): with a calibrated map the particle offset likelihood pulls the position back; the same map without calibration (original likelihood) corrects much more slowly.
+    /// The offset estimate (weighted mean of particle offsets) random-walks along the path (variance 16 µT² per 50 cm) and absorbs a few µT of local map error; only roughly right is required.
     private func trackError(calibrated: Bool, switchOdometry: Bool = false) -> (errorCm: Double, offset: MagneticFeature?) {
         var f = field(g)
         if calibrated { f.trackingTemperature = 2.5 }
@@ -129,12 +129,12 @@ final class TrackingCalibrationTests: XCTestCase {
     func testCalibratedMapCorrectsScaleError() throws {
         let rb = trackError(calibrated: true)
         let old = trackError(calibrated: false)
-        XCTAssertLessThan(rb.errorCm, 120, "标定过的图没纠回步长误差：\(rb.errorCm) cm")
-        XCTAssertLessThan(rb.errorCm, old.errorCm * 0.6, "粒子偏移似然没比原来的好：\(rb.errorCm) vs \(old.errorCm) cm")
+        XCTAssertLessThan(rb.errorCm, 120, "calibrated map did not correct the step error: \(rb.errorCm) cm")
+        XCTAssertLessThan(rb.errorCm, old.errorCm * 0.6, "particle offset likelihood no better than the original: \(rb.errorCm) vs \(old.errorCm) cm")
         let o = try XCTUnwrap(rb.offset)
         XCTAssertEqual(o.vertical, -8, accuracy: 6)
         XCTAssertEqual(o.total, 5, accuracy: 6)
-        // 中途从视觉里程计换到计步：开关打开后从头估偏移，照样能纠
+        // Switching from visual odometry to steps midway: the offset is estimated from scratch once on, still corrects
         XCTAssertLessThan(trackError(calibrated: true, switchOdometry: true).errorCm, 150)
     }
 }

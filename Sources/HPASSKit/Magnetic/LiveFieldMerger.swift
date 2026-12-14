@@ -1,19 +1,19 @@
 import Foundation
 
-/// 地图自愈：把实时定位记录里可信的磁场样本低权重并进建图得到的磁场图。
+/// Map self-healing: merge trustworthy magnetic samples from live-positioning recordings into the surveyed magnetic map at low weight.
 ///
-/// - 每个记录先和建图数据对齐整体偏移（共同格子 ≥ minCommonCells，没有重叠就不用；对齐后残差还大也不用），
-///   再过一遍和建图会话同一套质量筛选（SessionQualityGate：蓝牙标签 / 货架标签 / 磁场残差，坏段连同前后丢掉）；
-/// - 建图数据没覆盖的格子（< 5 个样本）：实时数据够多（≥ fillMinSamples 个）才补，方差放大 liveSigmaInflate 倍；
-/// - 建图数据已覆盖的格子：实时样本每个只算 weight（默认 0.3）个样本，且总权重不超过建图样本数的一半，
-///   所以建图数据始终是主体、实时数据只是缓慢地修正；和建图均值差太多（> maxCellShiftUT）的格子不动，记为冲突。
+/// - Each recording is first aligned to the survey data's overall offset (common cells ≥ minCommonCells; unused without overlap, or if the residual stays large after alignment),
+///   then passes the same quality screening as survey sessions (SessionQualityGate: BLE tags / shelf signs / field residual; bad windows dropped with their neighbours);
+/// - cells not covered by survey data (< 5 samples): filled only with enough live data (≥ fillMinSamples), variance inflated by liveSigmaInflate;
+/// - cells already covered: each live sample counts as only `weight` (default 0.3) samples, and the total weight is at most half the survey sample count,
+///   so survey data always dominates and live data only corrects slowly; cells differing too much from the survey mean (> maxCellShiftUT) are left alone and recorded as conflicts.
 public final class LiveFieldMerger {
     public struct RunInfo: Codable {
         public var name: String
         public var used: Bool
         public var reason: String?
         public var trust: LiveTrustReport
-        /// 对齐时减掉的偏移（µT）：|B|、Bz、Bh
+        /// Offset removed when aligning (µT): |B|, Bz, Bh
         public var offset: [Double]?
         public var commonCells: Int
         public var samplesUsed: Int
@@ -26,7 +26,7 @@ public final class LiveFieldMerger {
         public var cellsAdded: Int
         public var cellsUpdated: Int
         public var cellsConflict: Int
-        /// 更新的格子里均值挪动的中位 / 最大（µT，|B|）
+        /// Median / maximum shift of the mean in updated cells (µT, |B|)
         public var medianShiftUT: Double?
         public var maxShiftUT: Double?
         public var runs: [RunInfo]
@@ -53,7 +53,7 @@ public final class LiveFieldMerger {
             var info = RunInfo(name: r.name, used: false, reason: r.report.reason, trust: r.report, offset: nil, commonCells: 0, samplesUsed: 0)
             defer { infos.append(info) }
             guard r.report.used, !r.samples.isEmpty else { continue }
-            // 1. 对齐整体偏移
+            // 1. Align the overall offset
             let own = MagneticFieldBuilder(widthCm: base.widthCm, heightCm: base.heightCm, cellCm: base.cellCm)
             for x in r.samples { _ = own.add(position: x.p, feature: x.f) }
             let s = own.snapshot()
@@ -63,31 +63,31 @@ public final class LiveFieldMerger {
             }
             info.commonCells = d[0].count
             guard d[0].count >= minCommonCells else {
-                info.reason = "和建图数据重叠不够（\(d[0].count) < \(minCommonCells) 个共同格子），整体偏移对不齐"
+                info.reason = L("liveMerge.noOverlap", "Not enough overlap with survey data ({0} < {1} common cells); cannot align the overall offset", d[0].count, minCommonCells)
                 continue
             }
             let off = d.map(med)
             info.offset = off.map { ($0 * 100).rounded() / 100 }
             let mad = med(d[0].map { abs($0 - off[0]) })
             guard mad <= maxAlignMadUT else {
-                info.reason = String(format: "磁场对不上（对齐后各格残差中位 %.1f µT > %.1f）", mad, maxAlignMadUT)
+                info.reason = L("liveMerge.mismatch", "Field does not match (median cell residual after alignment {0} µT > {1})", String(format: "%.1f", mad), String(format: "%.1f", maxAlignMadUT))
                 continue
             }
             let o = MagneticFeature(total: off[0], vertical: off[1], horizontal: off[2])
             let mag = r.samples.map { (tMs: $0.tMs, p: $0.p, f: $0.f - o) }
-            // 2. 和建图会话同一套质量筛选
+            // 2. Same quality screening as survey sessions
             let v = gate.evaluate(name: r.name, track: r.track, ble: r.ble, mag: mag, others: base, othersBuilder: survey, signs: r.signs)
             guard let keep = v.keep else {
-                info.reason = "质量筛选不过：" + (v.report.reason ?? "")
+                info.reason = L("liveMerge.screened", "Failed quality screening: {0}", v.report.reason ?? "")
                 continue
             }
             var n = 0
             for x in mag where keep(x.tMs) { if acc.add(position: x.p, feature: x.f) { n += 1 } }
             info.samplesUsed = n
             info.used = n > 0
-            if n == 0 { info.reason = "质量筛选后没有样本" }
+            if n == 0 { info.reason = L("liveMerge.empty", "No samples left after quality screening") }
         }
-        // 3. 并进建图数据
+        // 3. Merge into the survey data
         var out = base
         let live = acc.snapshot()
         var added = 0, updated = 0, conflict = 0
@@ -95,7 +95,7 @@ public final class LiveFieldMerger {
         for k in live.counts.indices where live.counts[k] > 0 {
             let nl = live.counts[k], c0 = base.counts[k]
             if c0 >= alignMinSurveyCount {
-                // 已覆盖：低权重、慢更新
+                // Covered: low weight, slow update
                 let nbEff = min(weight * Double(nl), maxLiveShare * Double(c0))
                 guard nbEff >= 0.5 else { continue }
                 var ok = true
@@ -112,7 +112,7 @@ public final class LiveFieldMerger {
                 shifts.append(abs(out.means[k * 3] - base.means[k * 3]))
                 updated += 1
             } else if nl >= fillMinSamples {
-                // 没覆盖：补上。计数设成 5（刚够出格子），方差按实时样本的离散程度放大
+                // Not covered: fill in. Count set to 5 (just enough to make a cell); variance inflated by the spread of the live samples
                 let cnt = max(alignMinSurveyCount, Int((weight * Double(nl)).rounded()))
                 for c in 0..<3 {
                     let i = k * 3 + c

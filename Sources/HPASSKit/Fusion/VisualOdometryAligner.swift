@@ -1,29 +1,29 @@
 import Foundation
 
-/// 把视觉里程计（ARKit）的位姿对齐到场地地图坐标。
+/// Aligns visual odometry (ARKit) poses to venue map coordinates.
 ///
-/// ARKit 世界系：重力对齐，水平面两个轴任意朝向，且只在一次会话内保持一致。
-/// 俯视（从 +y 往下看）时，(x, z) 与地图 (x, y) 手性相同，所以只差一个平面旋转 φ 和一个平移：
+/// ARKit world frame: gravity-aligned, the two horizontal axes point anywhere and stay consistent only within one session.
+/// Seen from above (looking down from +y), (x, z) has the same handedness as map (x, y), so they differ only by a planar rotation φ and a translation:
 ///
-///     map = pRef + R(φ) · (a − aRef)        a = ARKit 的 (x, z)，单位 cm
+///     map = pRef + R(φ) · (a − aRef)        a = ARKit (x, z), in cm
 ///
-/// 锚点（pRef, aRef）是「我在这里」的那一刻。φ 在走出 `alignDistanceCm` 之后，
-/// 用「已知行进方向」求出，行进方向来自：用户设的朝向，或之后惯导给出的朝向。
+/// The anchor (pRef, aRef) is the moment of "I am here". φ is solved after walking `alignDistanceCm`
+/// from a "known direction of travel", which comes from the heading set by the user or a heading later given by inertial navigation.
 ///
-/// 跟踪状态变差、再恢复时不能假设坐标系没变（ARKit 重置会让原点和航向都变），
-/// 所以恢复后重新锚定并重新对齐，期间调用方用惯导位移顶上。
-/// 非线程安全。
+/// When tracking degrades and recovers we cannot assume the frame is unchanged (an ARKit reset changes both origin and heading),
+/// so after recovery we re-anchor and re-align, and the caller fills the gap with inertial displacement.
+/// Not thread-safe.
 public final class VisualOdometryAligner {
 
     public enum Output: Equatable {
-        /// 还没对齐（刚锚定、没走够距离，或跟踪丢了）。调用方用别的运动模型顶上。
+        /// Not aligned yet (just anchored, not far enough, or tracking lost). The caller fills in with another motion model.
         case unaligned(progress: Double)
-        /// 已对齐：地图坐标和自上一次输出以来的位移（cm）。
+        /// Aligned: map coordinates and the displacement since the previous output (cm).
         case aligned(position: Point2, delta: Point2)
     }
 
     public var alignDistanceCm: Double = 150
-    /// 恢复跟踪后，ARKit 位置比上一帧跳得比这个远（cm）就当作坐标系已重置。
+    /// After tracking recovers, an ARKit position jump larger than this (cm) from the previous frame means the frame was reset.
     public var jumpCm: Double = 300
 
     private(set) var aRef = Point2.zero
@@ -39,8 +39,8 @@ public final class VisualOdometryAligner {
     public var isAligned: Bool { phi != nil }
     public var rotationRad: Double? { phi }
 
-    /// 在「我在地图 p、ARKit 在 a」处锚定。`headingRad` 是此刻行进方向（地图系，0 = +y），
-    /// 没有就只能等调用方稍后用 `setHeadingHint` 补上。
+    /// Anchors at "I am at map p, ARKit at a". `headingRad` is the current direction of travel (map frame, 0 = +y);
+    /// without it we wait for the caller to provide it later via `setHeadingHint`.
     public func anchor(map p: Point2, ar a: Point2, headingRad: Double?) {
         pRef = p
         aRef = a
@@ -53,7 +53,7 @@ public final class VisualOdometryAligner {
 
     public func setHeadingHint(_ h: Double) { headingHint = h }
 
-    /// 直接给出完整的对齐（视觉重定位后已知 ARKit → 地图的变换），不用再走 1.5 m 对齐。
+    /// Sets the full alignment directly (ARKit → map transform known after visual relocalization); no 1.5 m alignment walk needed.
     public func set(_ t: MapARTransform, ar a: Point2) {
         pRef = t.pRef
         aRef = t.aRef
@@ -63,7 +63,7 @@ public final class VisualOdometryAligner {
         wasNormal = true
     }
 
-    /// 保持旋转不变、只把位置拉到 p（长按修正位置）。
+    /// Keeps the rotation and only pulls the position to p (long-press position correction).
     public func reanchorKeepingRotation(map p: Point2, ar a: Point2) {
         pRef = p
         aRef = a
@@ -71,10 +71,10 @@ public final class VisualOdometryAligner {
         lastA = a
     }
 
-    /// 送入一帧 ARKit 位姿。
+    /// Feeds one ARKit pose.
     /// - Parameters:
-    ///   - headingHint: 此刻惯导估计的行进方向（地图系），坐标系重置后用它重新对齐。
-    ///   - currentMap: 调用方此刻对自己位置的最好估计（跟踪丢失期间由惯导顶上），重新锚定时用它。
+    ///   - headingHint: current direction of travel estimated by inertial navigation (map frame), used to re-align after a frame reset.
+    ///   - currentMap: the caller's best current estimate of its position (filled by inertial navigation while tracking is lost), used when re-anchoring.
     public func process(ar a: Point2, trackingNormal: Bool, headingHint hint: Double? = nil,
                         currentMap: Point2? = nil) -> Output {
         defer { lastA = a }
@@ -87,10 +87,10 @@ public final class VisualOdometryAligner {
             wasNormal = true
             let jumped = lastA.map { $0.distance(to: a) > jumpCm } ?? true
             if jumped || rotationBeforeLoss == nil {
-                // 坐标系可能已经重置：不信旧的旋转，在当前位置重新锚定并重新对齐
+                // The frame may have been reset: do not trust the old rotation; re-anchor at the current position and re-align
                 anchor(map: currentMap ?? lastMap ?? pRef, ar: a, headingRad: hint ?? headingHint)
             }
-            // 没跳：ARKit 坐标系没变，旧锚点和旋转继续有效，位置会自然包含丢失期间走过的距离
+            // No jump: the ARKit frame is unchanged, the old anchor and rotation stay valid, and the position naturally includes distance walked while lost
             rotationBeforeLoss = nil
         }
 
@@ -112,6 +112,6 @@ public final class VisualOdometryAligner {
         return .aligned(position: p, delta: delta)
     }
 
-    /// 跟踪变差时记住旋转，恢复后位置没跳就沿用。
+    /// Remembers the rotation when tracking degrades, and keeps it after recovery if the position did not jump.
     private var rotationBeforeLoss: Double?
 }

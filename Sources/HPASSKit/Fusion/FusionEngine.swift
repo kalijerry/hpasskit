@@ -1,116 +1,116 @@
 import Foundation
 
-/// 行人航位推算（PDR）+ 多源融合定位引擎。
+/// Pedestrian dead reckoning (PDR) + multi-source fusion positioning engine.
 ///
-/// 数据流：
+/// Data flow:
 /// ```
-/// IMUSample(50 Hz) ─┬─> FusionAttitudeFilter  （互补滤波：重力方向 + 倾斜补偿磁罗盘 → 地图航向）
-///                   ├─> FusionStepDetector    （带通 + 峰谷状态机 → 脚步；Weinberg → 步长；方差 → 运动）
-///                   └─> CarryModeClassifier   （可选：携带模式 → 分模式 K / 航向噪声 / 步幅平均；切换事件给粒子滤波）
+/// IMUSample(50 Hz) ─┬─> FusionAttitudeFilter  (complementary filter: gravity direction + tilt-compensated compass → map heading)
+///                   ├─> FusionStepDetector    (band-pass + peak/valley state machine → steps; Weinberg → step length; variance → motion)
+///                   └─> CarryModeClassifier   (optional: carry mode → per-mode K / heading noise / stride averaging; switch events to the particle filter)
 ///                              │
 ///                              ▼
-/// 位置定位(≈1 Hz) ──────> FusionEKFState [x, y, θ]  （步进推算 + 卡方门限的定位观测 + 航向伪观测）
+/// Position fix (≈1 Hz) ─────> FusionEKFState [x, y, θ]  (step propagation + chi-square-gated fix observations + heading pseudo-observation)
 ///                              │
 ///                              ▼
-///                      FusionCorridorMap        （越界则投影回通道胶囊内侧）
+///                      FusionCorridorMap        (projected back inside the aisle capsule when out of bounds)
 ///                              │
 ///                              ▼
 ///                      FusionOutput (≈3 Hz)
 /// ```
 ///
-/// ## 单位
-/// 公开 API 全部用 **厘米**（与 `Point2` / `StoreMap` 一致）；内部状态用米，只在
-/// `setInitialPosition` / `updateFix` / 构造 `FusionOutput` 这三处边界做 ×100 / ÷100 换算。
+/// ## Units
+/// The public API uses **centimetres** throughout (consistent with `Point2` / `StoreMap`); internal state uses metres, converted ×100 / ÷100 only at
+/// three boundaries: `setInitialPosition` / `updateFix` / building `FusionOutput`.
 ///
-/// ## 航向约定
-/// `headingRad` = 0 指向地图 +y 轴，dx = L·sinθ、dy = L·cosθ。详见 `FusionTypes.swift` 顶部。
+/// ## Heading convention
+/// `headingRad` = 0 points to map +y, dx = L·sinθ, dy = L·cosθ. Details at the top of `FusionTypes.swift`.
 ///
-/// ## 携带与推步方向
-/// 旧路径报**手机前向轴**（+y，竖持时 −z）的方位角；粒子航向偏差同时吸收地图对齐误差和手机-行走夹角。
-/// `FusionConfig.motion.enabled` 打开时发送携带事件，旧路径可按模式重撒偏差，摆臂 / 口袋会平滑推步航向。
-/// `FusionConfig.walkingDirectionPDR` 打开时以 #109 手机航向为主，用 IMU 估计缓变的手机—行走夹角。
-/// 步长 K、步内航向噪声按模式表（`CarryMotionTable`，占位值）取；K 还可以由粒子滤波学到的步长比例在线回写。
+/// ## Carrying and step direction
+/// The old path reports the bearing of the **phone forward axis** (+y, −z when upright); particle heading offsets absorb both map alignment error and the phone–walking angle.
+/// With `FusionConfig.motion.enabled`, carry events are sent, the old path can respread offsets by mode, and swinging / pocket smooth the step heading.
+/// With `FusionConfig.walkingDirectionPDR`, #109 phone heading leads, with a slowly varying phone–walking angle estimated from the IMU.
+/// Step K and intra-step heading noise come from the mode table (`CarryMotionTable`, placeholders); K can also be written back online from the particle filter's learned step scale.
 ///
-/// ## 线程约定
-/// **本类不是线程安全的，内部没有任何锁。** 请把 `process` / `updateFix` /
-/// `setInitialPosition` / `reset` / `config` 的全部读写放在**同一个串行 DispatchQueue**
-/// （或同一线程）上。典型用法：IMU 回调与 BLE 定位回调都 `queue.async { ... }` 到同一条队列。
-/// 之所以不加锁：50 Hz 的 `process` 每次只做几十次浮点运算，加锁的开销和优先级反转风险
-/// 都大于收益；而调用方本来就需要一条队列来串行化两路传感器。
+/// ## Threading
+/// **This class is not thread-safe and has no locks.** Put all reads and writes of `process` / `updateFix` /
+/// `setInitialPosition` / `reset` / `config` on **the same serial DispatchQueue**
+/// (or the same thread). Typical use: the IMU callback and BLE positioning callback both `queue.async { ... }` onto the same queue.
+/// Why no locks: each 50 Hz `process` does only a few dozen floating-point operations, so locking overhead and priority inversion risk
+/// outweigh the benefit; and callers need a queue to serialize the two sensor streams anyway.
 public final class FusionEngine {
 
-    // MARK: - 可调常量（每个都注明取值理由）
+    // MARK: - Tunable constants (each with the reason for its value)
 
-    /// 位置随机游走强度（m/√s）。0.15 → 10 s 无定位时额外增长约 0.47 m 的 1σ。
-    /// 注意：静止时也照样增长。宁可保守地让不确定度单调上升，也不要因为「静止判据」判错而虚报精度。
+    /// Position random walk strength (m/√s). 0.15 → about 0.47 m extra 1σ after 10 s without a fix.
+    /// Note: it grows while stationary too. Better let uncertainty rise monotonically and conservatively than overstate precision because the "stationary" criterion was wrong.
     private static let posQRate: Double = 0.15
-    /// 卡住时放大后的位置随机游走强度（m/√s）。0.75 = 5×，
-    /// 对应「明显在走但检不出步」时每秒丢掉 0.75 m 的把握度，让定位观测迅速主导。
+    /// Enlarged position random walk strength when stuck (m/√s). 0.75 = 5×,
+    /// losing 0.75 m of confidence per second while "clearly moving but no steps detected", so fix observations take over quickly.
     private static let stuckPosQRate: Double = 0.75
-    /// 航向随机游走强度（rad/√s）≈ 2°/√s。对应 100 s 无磁场修正时 20° 的 1σ，
-    /// 与消费级 MEMS 陀螺 + 互补滤波的实测漂移量级一致。
+    /// Heading random walk strength (rad/√s) ≈ 2°/√s. Gives 20° 1σ after 100 s without magnetic correction,
+    /// matching the measured drift of consumer MEMS gyros + complementary filtering.
     private static let headQRate: Double = 2.0 * Double.pi / 180.0
 
-    /// 步长相对误差（1σ）。Weinberg 模型在同一人身上的典型残差 10–20%，取 15%。
+    /// Relative step length error (1σ). Typical Weinberg residual for the same person is 10–20%; 15% is used.
     private static let stepLenSigmaRel: Double = 0.15
-    /// 单步内的航向误差（1σ，rad）≈ 3°。手持摆动 + 身体朝向与手机朝向的失配。
-    /// 携带模式路径打开时按模式表取（口袋 6°、包 8°、摆臂 / 通话 10°，占位）。
+    /// Heading error within one step (1σ, rad) ≈ 3°. Handheld sway + mismatch between body and phone orientation.
+    /// From the mode table when the carry-mode path is on (pocket 6°, bag 8°, swinging / call 10°, placeholders).
     private static let stepHeadSigma: Double = 3.0 * Double.pi / 180.0
-    /// 航向伪观测的噪声（1σ，rad）≈ 10°。
-    /// 作用是把 EKF 航向锚定在互补滤波航向附近，防止定位修正通过位置-航向相关性
-    /// 把航向越拉越偏；取得足够大（10°），所以正常情况下几乎不干预。
+    /// Noise of the heading pseudo-observation (1σ, rad) ≈ 10°.
+    /// It anchors the EKF heading near the complementary filter heading, so fix corrections cannot drag heading further and further off through the position-heading correlation;
+    /// large enough (10°) that it hardly intervenes normally.
     private static let headPseudoSigma: Double = 10.0 * Double.pi / 180.0
 
-    /// 定位野点门限：2 自由度卡方分布的 99% 分位 = 9.21。
-    /// 选 99% 而不是 95%：BLE 指纹的误差分布尾巴重，95% 会把太多正常偏大的定位也拒掉。
+    /// Fix outlier gate: 99% quantile of the chi-square distribution with 2 degrees of freedom = 9.21.
+    /// 99% rather than 95%: BLE fingerprint errors are heavy-tailed, and 95% would reject too many normal, somewhat large fixes.
     private static let gateChi2: Double = 9.21
-    /// 连续被拒多少次之后强制接受最新定位。5 次 ≈ 5 s：
-    /// 连续 5 次都对不上，更可能是自己的航位推算已经跑飞，而不是定位连错 5 次。
+    /// After this many consecutive rejections, accept the latest fix by force. 5 ≈ 5 s:
+    /// 5 mismatches in a row more likely mean our own dead reckoning has run away than that positioning was wrong 5 times.
     private static let maxRejectStreak: Int = 5
 
-    /// 通道投影的最大合理距离（cm）。超过 3 m 说明滤波点已经跑到别的通道/货架深处，
-    /// 硬投影过去很可能投到错误的通道上，此时宁可保留上一个合法点并放大协方差，等定位来救。
+    /// Maximum reasonable aisle projection distance (cm). Beyond 3 m the filtered point has run deep into another aisle / shelf,
+    /// and a hard projection would likely land on the wrong aisle; better keep the last valid point, enlarge the covariance and wait for a fix.
     private static let maxProjectionCm: Double = 300.0
-    /// 投影被判为不合理时注入的位置方差（m²）。1 m² → 1σ 增加 1 m，让下一次定位权重明显上升。
+    /// Position variance injected when a projection is judged unreasonable (m²). 1 m² → 1σ grows by 1 m, raising the weight of the next fix noticeably.
     private static let implausibleInflateM2: Double = 1.0
 
-    /// 初始位置 1σ（m）。3 m：没有先验时与一次 BLE 定位的误差量级相当。
+    /// Initial position 1σ (m). 3 m: about one BLE fix error without a prior.
     private static let initPosSigmaM: Double = 3.0
-    /// 调用方给了初始航向时的 1σ（rad）≈ 10°。
+    /// 1σ (rad) when the caller gives an initial heading ≈ 10°.
     private static let initHeadSigmaHint: Double = 10.0 * Double.pi / 180.0
-    /// 航向由磁罗盘自行初始化时的 1σ（rad）≈ 30°（店内磁环境差，给宽一些）。
+    /// 1σ (rad) when heading is initialized by the compass ≈ 30° (poor magnetic environment in stores, so wider).
     private static let initHeadSigmaAuto: Double = 30.0 * Double.pi / 180.0
 
-    /// 「明显在动却检不出步」的判定时长（ms）。
+    /// Duration (ms) for "clearly moving but no steps detected".
     private static let stuckMs: Int64 = 2000
-    /// 卡住超过这个时长（ms）且有新鲜定位 → 直接吸附到定位点。
+    /// Stuck longer than this (ms) with a fresh fix → snap straight to the fix.
     private static let stuckSnapMs: Int64 = 5000
-    /// 定位「新鲜」的时效（ms）。
+    /// Freshness window of a fix (ms).
     private static let fixFreshMs: Int64 = 3000
 
-    /// 两步之间内插推进的距离上限占步长的比例。0.95：
-    /// 留 5% 给真正检出脚步时的落地修正，保证「内插 + 落地」加起来恰好是一步。
+    /// Cap of interpolated distance between two steps as a fraction of step length. 0.95:
+    /// leaves 5% for the landing correction when the step is actually detected, so "interpolation + landing" adds up to exactly one step.
     private static let maxCarryFrac: Double = 0.95
-    /// 距上一步超过这个时长（ms）就停止内插（人可能已经停下）。
+    /// Stop interpolating when the last step is longer ago than this (ms) (the person may have stopped).
     private static let stepRecencyMs: Int64 = 2000
-    /// 内插用的步伐周期限幅（s）：0.3 s = 3.3 步/s（极快），1.2 s = 0.83 步/s（极慢）。
+    /// Step period clamp for interpolation (s): 0.3 s = 3.3 steps/s (very fast), 1.2 s = 0.83 steps/s (very slow).
     private static let minStepPeriodS: Double = 0.3
     private static let maxStepPeriodS: Double = 1.2
-    /// 还没测到步频时的默认步伐周期（s）。
+    /// Default step period (s) before cadence is measured.
     private static let defaultStepPeriodS: Double = 0.6
 
-    /// 单样本 dt 限幅（s）。0.2 s = 5 Hz；更大的间隔说明丢数据，按 0.2 s 处理避免一次积分跳太多。
+    /// Per-sample dt clamp (s). 0.2 s = 5 Hz; larger gaps mean lost data and are treated as 0.2 s so one integration does not jump too far.
     private static let maxSampleDtS: Double = 0.2
-    /// 时间推进 dt 限幅（s）。
+    /// Time propagation dt clamp (s).
     private static let maxPropDtS: Double = 2.0
-    /// 航向历史保留时长（ms）：步幅平均最多用两步周期（≤ 2.4 s）。
+    /// Heading history retention (ms): stride averaging uses at most two step periods (≤ 2.4 s).
     private static let headingHistoryMs: Int64 = 3000
-    /// 携带事件记录保留条数（诊断 / 测试）。
+    /// Number of carry event records kept (diagnostics / tests).
     private static let maxCarryEvents = 64
 
-    // MARK: - 组件与状态
+    // MARK: - Components and state
 
-    /// 外部可调参数。**必须在引擎所属的串行队列上读写。**
+    /// Externally tunable parameters. **Must be read and written on the engine's serial queue.**
     public var config: FusionConfig
 
     private let corridors: FusionCorridorMap
@@ -122,7 +122,7 @@ public final class FusionEngine {
     private var hasPosition = false
     private var headingSeeded = false
     private var initialHeadingHint: Double?
-    /// 上一次与姿态滤波同步时的（推步用）航向，用于取增量。
+    /// (Step) heading at the last sync with the attitude filter, for taking increments.
     private var attitudeRef: Double = 0
 
     private var lastSampleTMs: Int64 = 0
@@ -136,14 +136,14 @@ public final class FusionEngine {
 
     private var stepCountValue = 0
     private var lastStepLengthM: Double = 0
-    /// 起步加成只在确认步上结算，步间推进一律用基础步长。
+    /// The start-up bonus is only settled on confirmed steps; between steps always advance with the base step length.
     private var lastBaseStepLengthM: Double = 0
     private var startupStride = StartupStrideAdaptation()
     private var lastStepTMs: Int64 = 0
     private var hasStep = false
     private var stepPeriodS: Double = FusionEngine.defaultStepPeriodS
     private var pendingStep = false
-    /// 两步之间已经内插推进的距离（m）。
+    /// Distance already interpolated between two steps (m).
     private var carriedM: Double = 0
 
     private var lastFixPos: Point2?
@@ -151,43 +151,43 @@ public final class FusionEngine {
     private var lastFixSigmaM: Double = FusionEngine.initPosSigmaM
     private var rejectStreak = 0
 
-    /// 最近一次确认落在通道内的位置（m），用于投影不合理时回退。
+    /// Last position confirmed inside an aisle (m), for falling back when a projection is unreasonable.
     private var lastInsideM: Point2?
 
     private var lastOutputValue: FusionOutput?
 
-    // 携带模式路径
+    // Carry-mode path
     private var carryModeValue: CarryMode = .unknown
     private var activeCarry: CarryMode = .unknown
     private var externalCarry: CarryMode?
-    /// 最近一次「操作手机」事件的时刻；分类器在它之后重判出携带姿态（哪怕同一个）就发一次 changed，按新模式先验收紧
+    /// Time of the latest "handling the phone" event; when the classifier re-decides a carry pose after it (even the same one), a changed event is sent once to tighten with the new mode's prior
     private var handledPendingT: Int64?
     private var lastHandledEventT: Int64 = Int64.min / 2
     private static let postHandledWindowMs: Int64 = 8000
     private var stepHeadSigmaCurrent: Double = FusionEngine.stepHeadSigma
     private var useStrideAverage = false
-    /// 最近 3 s 的姿态航向（rad）；摆臂 / 口袋模式按一个步幅周期做圆平均。
+    /// Attitude headings (rad) over the last 3 s; swinging / pocket modes take a circular mean over one stride period.
     private var headingHist: [(t: Int64, th: Double)] = []
     private var pdrHeading = TurnAwarePDRHeading()
     private var walkingDirection = WalkingDirectionEstimator()
     public var walkingDirectionDiagnostics: WalkingDirectionDiagnostics { walkingDirection.diagnostics }
     private var gait = GaitDirectionDetector()
     public var gaitDirectionDiagnostics: GaitDirectionDiagnostics { gait.diagnostics }
-    /// 当前按哪个方向推步（相对手机航向，rad）。
+    /// Direction currently used to push steps (relative to phone heading, rad).
     private var gaitOffset = 0.0
-    /// 待定的步（证据和当前方向不符）：确认后按新方向重推，否定后按原方向补推。
+    /// Pending steps (evidence disagreeing with the current direction): re-pushed in the new direction when confirmed, pushed in the original direction when rejected.
     private struct HeldStep { let lengthM: Double; let th: Double; let carriedM: Double; let carriedOffset: Double }
     private var heldSteps: [HeldStep] = []
-    /// 携带模式事件回调（`MagneticLocalizer.apply(_:)` 直接吃）。在引擎的串行队列上同步调用。
+    /// Carry-mode event callback (consumed directly by `MagneticLocalizer.apply(_:)`). Called synchronously on the engine's serial queue.
     public var onCarryEvent: ((CarryMotionEvent) -> Void)?
-    /// 最近的携带模式事件（诊断 / 测试）。
+    /// Recent carry-mode events (diagnostics / tests).
     public private(set) var carryEvents: [CarryMotionEvent] = []
-    /// 在线标定学到的分模式步长比例（乘在模式表的 K 上）。可持久化，用 `setLearnedStepScales` 恢复。
+    /// Per-mode step scales learned by online calibration (multiplying the mode table's K). Persistable; restore with `setLearnedStepScales`.
     public private(set) var learnedStepScales: [CarryMode: Double] = [:]
-    /// 学到新的步长比例时回调（持久化用）。
+    /// Callback when a new step scale is learned (for persistence).
     public var onStepScaleLearned: ((CarryMode, Double) -> Void)?
 
-    // MARK: - 构造
+    // MARK: - Construction
 
     public init(corridors: [CrossSegment], config: FusionConfig = .init()) {
         self.corridors = FusionCorridorMap(corridors)
@@ -200,42 +200,42 @@ public final class FusionEngine {
         self.init(corridors: map.crosses, config: config)
     }
 
-    // MARK: - 公开接口
+    // MARK: - Public interface
 
-    /// 位置已知且航向已完成绝对初始化。`process` 在此之前返回 nil。
+    /// Position known and heading absolutely initialized. `process` returns nil before that.
     public var isInitialized: Bool { hasPosition && attitude.headingReady }
 
     public var lastOutput: FusionOutput? { lastOutputValue }
 
-    /// 当前携带模式（含 still / unknown；`config.motion.enabled` 关着时恒为 unknown）。
+    /// Current carry mode (including still / unknown; always unknown when `config.motion.enabled` is off).
     public var carryMode: CarryMode { carryModeValue }
-    /// 最近一次的携带姿态（站着不动时沿用）。
+    /// Latest carry pose (kept while standing still).
     public var activeCarryMode: CarryMode { activeCarry }
-    /// 分类器的窗口特征（诊断 / 写日志）。
+    /// Classifier window features (diagnostics / logging).
     public var carryFeatures: CarryFeatures { classifier.features }
-    /// 姿态滤波的「向上」方向（设备系单位向量）。地磁特征提取要和这里用同一个 up（`MagneticFeatureExtractor.setUp`）。
+    /// "Up" direction of the attitude filter (device-frame unit vector). Magnetic feature extraction must use the same up (`MagneticFeatureExtractor.setUp`).
     public var currentUp: (Double, Double, Double) { (attitude.up.x, attitude.up.y, attitude.up.z) }
-    /// 当前生效的 Weinberg K（模式表 × 在线学到的比例）。
+    /// Weinberg K currently in effect (mode table × online learned scale).
     public var effectiveStepLengthK: Double { stepper.weinbergK }
-    /// App 侧近距离传感器（贴耳 / 口袋时 true），交给内部分类器区分通话和竖持。
+    /// App-side proximity sensor (true at the ear / in a pocket), passed to the internal classifier to tell calls from upright.
     public var proximityNear: Bool? {
         get { classifier.proximityNear }
         set { classifier.proximityNear = newValue }
     }
 
-    /// 携带模式由外部给（`config.motion.internalClassifier = false` 时；例如 App 带近距离传感器的分类）。
-    /// 下一个样本生效；still / unknown 不改变携带姿态。
+    /// Carry mode given from outside (when `config.motion.internalClassifier = false`; e.g. App classification with the proximity sensor).
+    /// Takes effect at the next sample; still / unknown do not change the carry pose.
     public func setCarryMode(_ m: CarryMode) { externalCarry = m }
 
-    /// 恢复持久化的分模式步长比例（0.6～1.7 以外的值不要）。
+    /// Restores persisted per-mode step scales (values outside 0.6–1.7 are rejected).
     public func setLearnedStepScales(_ s: [CarryMode: Double]) {
         learnedStepScales = s.filter { $0.value.isFinite && $0.value >= 0.6 && $0.value <= 1.7 }
         applyCarryParameters()
     }
 
-    /// 在线标定：粒子滤波收敛后走了一段（设计上 50 m），把粒子步长比例的中位数回写到该模式的 K（相乘、按 alpha 只吸收一部分、
-    /// 限幅 0.6～1.7）。返回实际吸收进 K 的比例；调用方随后应把粒子的步长比例除以同一个比例
-    /// （`MagneticLocalizer.absorbStepScale`），净位移不变。离谱的比例（< 0.5 或 > 2）不吸收，返回 1。
+    /// Online calibration: after the particle filter converges and walks a stretch (50 m by design), write the median particle step scale back into that mode's K (multiplied, absorbing only alpha of it,
+    /// clamped to 0.6–1.7). Returns the scale actually absorbed into K; the caller should then divide the particles' step scales by the same factor
+    /// (`MagneticLocalizer.absorbStepScale`), leaving net displacement unchanged. Absurd scales (< 0.5 or > 2) are not absorbed and return 1.
     @discardableResult
     public func applyLearnedStepScale(_ scale: Double, for mode: CarryMode, alpha: Double = 0.5) -> Double {
         guard config.motion.enabled, mode.isCarryPosture, scale.isFinite, scale > 0.5, scale < 2 else { return 1 }
@@ -249,7 +249,7 @@ public final class FusionEngine {
         return applied
     }
 
-    /// 设定初始位置（**厘米**）。`headingRad` 为 nil 时由磁罗盘自行初始化航向。
+    /// Sets the initial position (**centimetres**). With nil `headingRad`, heading is initialized by the compass.
     public func setInitialPosition(_ p: Point2, headingRad: Double?) {
         ekf.setPosition(p.x / 100.0, p.y / 100.0, sigmaM: FusionEngine.initPosSigmaM)
         hasPosition = true
@@ -267,10 +267,10 @@ public final class FusionEngine {
         }
     }
 
-    /// 手动设定当前航向（弧度，地图系，0 = +y 轴）。
+    /// Sets the current heading manually (radians, map frame, 0 = +y).
     ///
-    /// 同时用当前罗盘读数反推 `magneticDeclinationDeg`，让之后的罗盘修正与手动航向一致；
-    /// 罗盘读数不可用时磁偏角保持不变。可在运行中随时调用。
+    /// Also back-computes `magneticDeclinationDeg` from the current compass reading so later compass corrections agree with the manual heading;
+    /// declination stays unchanged when no compass reading is available. Can be called at any time while running.
     public func setHeading(_ h: Double) {
         guard h.isFinite else { return }
         let hh = FusionMath.wrapTwoPi(h)
@@ -287,8 +287,8 @@ public final class FusionEngine {
         headingSeeded = true
     }
 
-    /// 送入一次外部绝对定位（**厘米**，confidence 0...1）。
-    /// 噪声 1σ = `fixNoiseCm / max(confidence, 0.1)`，即置信度越低越不被信任（最多放大 10 倍）。
+    /// Feeds one external absolute fix (**centimetres**, confidence 0...1).
+    /// Noise 1σ = `fixNoiseCm / max(confidence, 0.1)`: lower confidence means less trust (up to 10× larger).
     public func updateFix(position: Point2, confidence: Double, tMs: Int64) {
         guard position.x.isFinite && position.y.isFinite else { return }
         let conf = FusionMath.clamp(confidence.isFinite ? confidence : 0, 0.0, 1.0)
@@ -296,7 +296,7 @@ public final class FusionEngine {
         let zx = position.x / 100.0
         let zy = position.y / 100.0
 
-        // 不管是否被采纳都记下来：卡住策略需要「最新收到的」定位作为救援点。
+        // Recorded whether accepted or not: the stuck strategy needs the "latest received" fix as a rescue point.
         lastFixPos = position
         lastFixTMs = tMs
         lastFixSigmaM = sigma
@@ -313,12 +313,12 @@ public final class FusionEngine {
 
         propagateTime(to: tMs, stuck: false)
 
-        // 马氏/卡方新息门限：一次离谱的定位不能把轨迹拽走
+        // Mahalanobis / chi-square innovation gate: one absurd fix must not drag the track away
         let d2 = ekf.positionMahalanobis(zx: zx, zy: zy, r: sigma * sigma)
         if d2 > FusionEngine.gateChi2 {
             rejectStreak += 1
             if rejectStreak >= FusionEngine.maxRejectStreak {
-                // 连续被拒太多次 → 认为自身轨迹已失效，强制重置到最新定位（协方差给 2σ）
+                // Too many consecutive rejections → assume our own track is invalid and reset to the latest fix (covariance 2σ)
                 ekf.setPosition(zx, zy, sigmaM: sigma * 2.0)
                 rejectStreak = 0
                 carriedM = 0
@@ -329,7 +329,7 @@ public final class FusionEngine {
         ekf.updatePosition(zx: zx, zy: zy, r: sigma * sigma)
     }
 
-    /// 送入一个 IMU 样本。返回 nil 表示：还没初始化，或还没到输出节拍。
+    /// Feeds one IMU sample. nil means not initialized yet, or not at the output tick yet.
     public func process(_ s: IMUSample) -> FusionOutput? {
         guard s.ax.isFinite && s.ay.isFinite && s.az.isFinite else { return nil }
         let motionOn = config.motion.enabled
@@ -344,7 +344,7 @@ public final class FusionEngine {
         if !hasStartTime { startTMs = s.tMs; hasStartTime = true }
         if !hasPropTime { lastPropTMs = s.tMs; hasPropTime = true }
 
-        // --- 姿态 / 航向 ---
+        // --- Attitude / heading ---
         if dt > 0 {
             attitude.update(sample: s,
                             dt: dt,
@@ -354,7 +354,7 @@ public final class FusionEngine {
                             useSampleGravity: motionOn && config.motion.useSampleGravity)
         }
 
-        // --- 携带模式（可选）---
+        // --- Carry mode (optional) ---
         if motionOn {
             if !config.turnAwarePDR {
                 headingHist.append((s.tMs, attitude.theta))
@@ -373,7 +373,7 @@ public final class FusionEngine {
             stepper.adaptive = false
         }
 
-        // --- 步伐检测（与是否初始化无关，先把滤波器状态推起来）---
+        // --- Step detection (independent of initialization; advance filter state first) ---
         var event = stepper.update(sample: s,
                                    dt: max(dt, 1e-3),
                                    minStepIntervalMs: config.minStepIntervalMs,
@@ -405,13 +405,13 @@ public final class FusionEngine {
         }
 
         if !headingSeeded {
-            // 位置先到、航向靠磁罗盘自动初始化的情况
+            // Position arrived first, heading initialized automatically by the compass
             ekf.setHeading(attitude.theta, sigmaRad: FusionEngine.initHeadSigmaAuto)
             attitudeRef = headingSource()
             headingSeeded = true
         }
 
-        // --- 步间内插（要求 7）：两步之间按上一步的步长/步频匀速推进，输出不冻结 ---
+        // --- Interpolation between steps (requirement 7): advance at the last step's length / cadence between steps so output does not freeze ---
         if dt > 0 {
             // Legacy only synchronizes at a confirmed step or output tick. Most of the stride
             // may already have been integrated by then, so changing just the step event is late.
@@ -419,7 +419,7 @@ public final class FusionEngine {
             interpolate(dt: dt, tMs: s.tMs, upcomingStep: event)
         }
 
-        // --- 检出脚步 → EKF 步进推算 ---
+        // --- Step detected → EKF step propagation ---
         if var e = event {
             lastBaseStepLengthM = scaledStepLength(e.lengthM)
             if config.startupStrideAdaptation && startupStride.usesStartupInterpolation {
@@ -444,7 +444,7 @@ public final class FusionEngine {
                     redirectCarried(to: d.offset)
                     offset = d.offset
                     if d.provisional {
-                        // 已经整步推了（内插 + 剩余），重推时整步撤掉
+                        // The whole step was already pushed (interpolation + remainder); on re-push withdraw the whole step
                         heldSteps.append(HeldStep(lengthM: event.lengthM, th: ekf.th, carriedM: event.lengthM, carriedOffset: d.offset))
                     }
                 }
@@ -467,7 +467,7 @@ public final class FusionEngine {
             pendingStep = true
         }
 
-        // --- 输出节拍 ---
+        // --- Output tick ---
         let interval = max(config.outputIntervalMs, 0)
         if hasOutput && (s.tMs - lastOutputTMs) < interval { return nil }
         lastOutputTMs = s.tMs
@@ -475,15 +475,15 @@ public final class FusionEngine {
 
         syncHeading()
 
-        // --- 卡住 / 失效处理（要求 6）---
-        // 策略：运动检测说「在动」但 ≥2 s 没检出脚步 → 放大位置过程噪声（5×），
-        // 让随后的定位观测迅速主导；若持续 ≥5 s 且有 3 s 内的新鲜定位 → 直接吸附到该定位点。
-        // 典型触发场景：手机被放进口袋/手推车，或推着购物车走（竖向加速度被车架吸收）。
+        // --- Stuck / failure handling (requirement 6) ---
+        // Strategy: motion detection says "moving" but no step for ≥2 s → enlarge position process noise (5×)
+        // so subsequent fixes take over quickly; if it lasts ≥5 s and there is a fix fresher than 3 s → snap straight to that fix.
+        // Typical triggers: phone put in a pocket / trolley, or pushing a shopping trolley (vertical acceleration absorbed by the frame).
         let sinceStepMs = hasStep ? (s.tMs - lastStepTMs) : (s.tMs - startTMs)
         let stuck = stepper.isMoving && sinceStepMs >= FusionEngine.stuckMs
         propagateTime(to: s.tMs, stuck: stuck)
 
-        // 航向伪观测：把 EKF 航向锚定到互补滤波航向（摆臂时是步幅平均后的航向）
+        // Heading pseudo-observation: anchor EKF heading to the complementary filter heading (stride-averaged when swinging)
         let pseudoSigma = config.walkingDirectionPDR
             ? max(FusionEngine.headPseudoSigma, walkingDirection.uncertaintyRad) : FusionEngine.headPseudoSigma
         ekf.updateHeading(z: headingSource(), r: pseudoSigma * pseudoSigma)
@@ -494,7 +494,7 @@ public final class FusionEngine {
             carriedM = 0
         }
 
-        // --- 通道约束（要求 5）---
+        // --- Aisle constraint (requirement 5) ---
         var constrained = false
         if config.useCorridorConstraint && !corridors.isEmpty {
             let pCm = Point2(ekf.x * 100.0, ekf.y * 100.0)
@@ -505,14 +505,14 @@ public final class FusionEngine {
                     lastInsideM = Point2(ekf.x, ekf.y)
                     constrained = true
                 } else if let prev = lastInsideM {
-                    // 投影距离不合理：保留上一个合法点，放大协方差等定位来救
+                    // Unreasonable projection distance: keep the last valid point, enlarge the covariance and wait for a fix
                     ekf.x = prev.x
                     ekf.y = prev.y
                     ekf.inflatePosition(addVarM2: FusionEngine.implausibleInflateM2)
                     constrained = true
                 } else {
-                    // 连一个合法点都还没有过（例如初始位置就在通道外）：
-                    // 不动点、只放大协方差，避免把轨迹硬拽到可能错误的通道上。
+                    // Never had a valid point yet (e.g. the initial position is outside the aisles):
+                    // leave the point, only enlarge the covariance, rather than dragging the track onto a possibly wrong aisle.
                     ekf.inflatePosition(addVarM2: FusionEngine.implausibleInflateM2)
                 }
             } else {
@@ -541,7 +541,7 @@ public final class FusionEngine {
         return out
     }
 
-    /// 清空全部状态（换楼层、重新定位时用）。`config` 和学到的步长比例保持不变。
+    /// Clears all state (when changing floors or relocalizing). `config` and learned step scales are kept.
     public func reset() {
         attitude.reset()
         stepper.reset()
@@ -587,9 +587,9 @@ public final class FusionEngine {
         stepper.weinbergK = CarryMotionTable.fallback.stepLengthK
     }
 
-    // MARK: - 内部
+    // MARK: - Internals
 
-    /// 推步用的航向：#109 连续滤波 + 手机—行走夹角；或未启用混合估计的旧路径。
+    /// Heading for pushing steps: #109 continuous filtering + phone–walking angle; or the old path without mixed estimation.
     private func headingSource() -> Double {
         if config.walkingDirectionPDR { return walkingDirection.heading ?? pdrHeading.angle ?? attitude.theta }
         if config.turnAwarePDR { return pdrHeading.angle ?? attitude.theta }
@@ -604,8 +604,8 @@ public final class FusionEngine {
         return FusionMath.wrapTwoPi(atan2(s, c))
     }
 
-    /// 把推步航向的增量搬进 EKF 状态。
-    /// 这样 EKF 航向能 1:1 跟上转弯（增量传播），而绝对值仍可被定位观测与航向伪观测微调。
+    /// Moves the increment of the step heading into the EKF state.
+    /// So EKF heading follows turns 1:1 (incremental propagation), while its absolute value can still be fine-tuned by fixes and the heading pseudo-observation.
     private func syncHeading() {
         guard headingSeeded else { return }
         let cur = headingSource()
@@ -614,10 +614,10 @@ public final class FusionEngine {
         ekf.addHeadingDelta(d)
     }
 
-    /// 分类器 / 外部给的携带模式进来：更新携带姿态、分模式参数，必要时发事件。
-    /// - 携带姿态变了 → changed（第一次 → initial）；
-    /// - 「操作手机」→ handled（立刻撒开），之后分类器重判出携带姿态（`decidedAt` 晚于事件，哪怕同一个模式）→ 再发一次
-    ///   changed，让粒子滤波按该模式的先验收紧（texting / upright 的 δ 几何上已知）。
+    /// A carry mode arrives from the classifier / outside: update carry pose and per-mode parameters, sending events when needed.
+    /// - carry pose changed → changed (first time → initial);
+    /// - "handling the phone" → handled (spread immediately); when the classifier then re-decides a carry pose (`decidedAt` later than the event, even the same mode) → send
+    ///   changed once more so the particle filter tightens with that mode's prior (δ of texting / upright is geometrically known).
     private func updateCarry(mode: CarryMode, handled: Bool, decidedAt: Int64, tMs: Int64) {
         carryModeValue = mode
         let prev = activeCarry
@@ -626,7 +626,7 @@ public final class FusionEngine {
            handled || (prev.isCarryPosture && activeCarry != prev) {
             startupStride.interrupt(tMs: tMs)
         }
-        // 「操作手机」之后几秒内（重判可能先过一个中间模式，例如摆臂）判出的模式都按「操作之后」处理
+        // Modes decided within a few seconds after "handling the phone" (re-decision may pass through an intermediate mode such as swinging first) all count as "after handling"
         let afterHandled = handledPendingT != nil || tMs - lastHandledEventT <= FusionEngine.postHandledWindowMs
         if activeCarry != prev {
             applyCarryParameters()
@@ -644,7 +644,7 @@ public final class FusionEngine {
         }
     }
 
-    /// 按当前携带姿态取模式表：K（× 在线学到的比例）、步内航向噪声、步幅平均。
+    /// Takes the mode table entry for the current carry pose: K (× online learned scale), intra-step heading noise, stride averaging.
     private func applyCarryParameters() {
         let p = config.motion.table[activeCarry]
         stepper.weinbergK = p.stepLengthK * (learnedStepScales[activeCarry] ?? 1)
@@ -652,14 +652,14 @@ public final class FusionEngine {
         let want = config.motion.strideAverageHeading && p.strideAverageHeading
         if want != useStrideAverage {
             useStrideAverage = want
-            // 换航向来源：参考点跟着换，不然瞬时值和平均值的差会被当成一次转向
+            // Heading source changed: move the reference point too, otherwise the difference between instantaneous and averaged values would count as a turn
             if !config.turnAwarePDR && !config.walkingDirectionPDR { attitudeRef = headingSource() }
         }
     }
 
-    /// - afterHandled: 这次 changed 紧跟在「操作手机」之后。引擎航向是 ω·up 积出来的，大幅翻转手机后它和前向轴方位角
-    ///   不再一致（合成数据：看屏 → 口袋留下 90° 而不是几何上的 35°），所以即使新模式是 texting / upright，也不能按
-    ///   δ≈0 的紧先验重撒：保留 handled 撒开的偏差，只在附近再撒 `postHandledSpreadDeg`（nil = 整圆），交给地磁去挑。
+    /// - afterHandled: this changed follows right after "handling the phone". Engine heading is integrated from ω·up, and after a big flip of the phone it no longer agrees with the forward-axis bearing
+    ///   (synthetic data: reading → pocket leaves 90° rather than the geometric 35°), so even if the new mode is texting / upright it must not respread with
+    ///   the tight δ≈0 prior: keep the offsets spread by handled and only spread `postHandledSpreadDeg` around them (nil = full circle), leaving the choice to magnetics.
     private func emit(kind: CarryMotionEvent.Kind, from: CarryMode, to: CarryMode, tMs: Int64, afterHandled: Bool = false) {
         let p = config.motion.table[to]
         let ev: CarryMotionEvent
@@ -676,9 +676,9 @@ public final class FusionEngine {
                                   initialScaleSigma: p.initialScaleSigma, lostSuppressCm: max(p.lostSuppressCm, 1500))
         case .changed where !afterHandled && config.motion.respreadOnlyAfterHandled && config.motion.internalClassifier
                             && config.motion.reportHandledEvents:
-            // 没有「操作手机」的模式变化：手机相对身体没被大幅转过，δ 没变，只是分类器的看法变了（真实手持数据里
-            // 看屏 ↔ 包里 / 摆臂来回判是常事）。只切分模式参数，偏差保留、只撒一点，不进保护期。
-            // 外部给模式（没有操作手机事件）时不适用：那时模式变化就是唯一的信号
+            // Mode change without "handling the phone": the phone was not turned much relative to the body, δ is unchanged, only the classifier's opinion changed (in real handheld data
+            // flipping between reading ↔ bag / swinging is common). Only switch per-mode parameters, keep offsets, spread a little, no protection period.
+            // Not applicable when the mode is given from outside (no handling events): there the mode change is the only signal
             ev = CarryMotionEvent(tMs: tMs, kind: kind, from: from, to: to,
                                   headingSpreadDeg: config.motion.unhandledChangeSpreadDeg, headingCentersDeg: [0], keepBias: true,
                                   initialScaleSigma: 0, lostSuppressCm: 0)
@@ -699,22 +699,22 @@ public final class FusionEngine {
             return
         }
         let d = Double(t - lastPropTMs) / 1000.0
-        if d <= 0 { return }        // 乱序/重复时间戳：不倒推
+        if d <= 0 { return }        // out-of-order / duplicate timestamps: do not go backwards
         lastPropTMs = t
         ekf.propagateTime(dt: min(d, FusionEngine.maxPropDtS),
                           posRate: stuck ? FusionEngine.stuckPosQRate : FusionEngine.posQRate,
                           headRate: FusionEngine.headQRate)
     }
 
-    /// 步间匀速内插。累计推进量上限为 0.95×步长，所以即使步伐检测突然失效，
-    /// 位置最多多走半步左右就停住，然后由不断增长的不确定度 + 定位观测接管。
+    /// Uniform interpolation between steps. Cumulative advance is capped at 0.95 × step length, so even if step detection suddenly fails,
+    /// the position overshoots by at most about half a step before stopping, then growing uncertainty + fixes take over.
     private func interpolate(dt: Double, tMs: Int64, upcomingStep: FusionStepEvent?) {
         guard stepper.isMoving, hasStep, lastBaseStepLengthM > 0,
               (tMs - lastStepTMs) <= FusionEngine.stepRecencyMs else { return }
         var cap = lastBaseStepLengthM * FusionEngine.maxCarryFrac
         if config.startupStrideAdaptation && startupStride.usesStartupInterpolation {
             guard startupStride.allowsInterpolation(tMs: tMs) else { return }
-            // 尚未落步时按平滑模型下界预支，确保内插量不会超过随后确认的步长。
+            // Before landing, pre-advance at the lower bound of the smoothing model so interpolation never exceeds the step length confirmed afterwards.
             let lengthFloor = upcomingStep?.lengthM ?? stepper.nextStepLengthLowerBoundM
             cap = min(cap, scaledStepLength(lengthFloor))
         }
@@ -722,7 +722,7 @@ public final class FusionEngine {
         let v = lastBaseStepLengthM / max(stepPeriodS, FusionEngine.minStepPeriodS)
         let adv = min(v * dt, cap - carriedM)
         guard adv > 0 else { return }
-        // 方向待定的步先不内插（否则确认成后退时点会先往前冲一段）。
+        // Steps with a pending direction are not interpolated (otherwise the point would first rush forward when confirmed as walking backwards).
         if gaitEnabled && gait.isHolding { return }
         ekf.x += adv * sin(ekf.th + gaitOffset)
         ekf.y += adv * cos(ekf.th + gaitOffset)
@@ -734,10 +734,10 @@ public final class FusionEngine {
         return FusionMath.clamp(lengthM * config.stepLengthScale, 0.2, config.maxStepLengthM * 1.5)
     }
 
-    /// 混合行走方向（walkingDirectionPDR，默认关）自己估手机—行走夹角，两者不叠加。
+    /// Mixed walking direction (walkingDirectionPDR, off by default) estimates the phone–walking angle itself; the two are not stacked.
     private var gaitEnabled: Bool { config.gaitDirectionPDR && !config.walkingDirectionPDR }
 
-    /// 看屏 / 竖持（或没开携带模式分类）时手机前向 = 人面朝的方向，才判断倒走 / 横走。
+    /// Backwards / sideways walking is only judged when reading / upright (or without carry-mode classification), where phone forward = the direction the person faces.
     private var gaitHandheld: Bool {
         guard config.motion.enabled else { return true }
         switch activeCarry {
@@ -746,14 +746,14 @@ public final class FusionEngine {
         }
     }
 
-    /// 本步内插已按旧方向走了 carriedM，方向变了就把这段挪到新方向上。
+    /// carriedM of this step was already interpolated in the old direction; when the direction changes, move that part to the new direction.
     private func redirectCarried(to offset: Double) {
         guard carriedM > 0, abs(FusionMath.wrapPi(offset - gaitOffset)) > 1e-9 else { return }
         ekf.x += carriedM * (sin(ekf.th + offset) - sin(ekf.th + gaitOffset))
         ekf.y += carriedM * (cos(ekf.th + offset) - cos(ekf.th + gaitOffset))
     }
 
-    /// 补推攒着的步：撤掉当时已内插的部分，整步按 offset 推。
+    /// Pushes held-back steps: withdraw what was interpolated at the time and push the whole step with offset.
     private func flushHeld(offset: Double) {
         for h in heldSteps {
             ekf.x += h.lengthM * sin(h.th + offset) - h.carriedM * sin(h.th + h.carriedOffset)

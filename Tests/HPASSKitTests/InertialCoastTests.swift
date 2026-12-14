@@ -134,9 +134,9 @@ final class InertialCoastTests: XCTestCase {
         let loc = MagneticLocalizer(field: field, walkable: walkable, config: c, seed: 7)
         loc.reset(start: Point2(800, 300), spreadCm: 0)
         var e = loc.step(delta: Point2(250, 0), feature: nil)
-        XCTAssertTrue(e.inertialCoasting, "按房间入口判断，不再等待走满 2 m")
+        XCTAssertTrue(e.inertialCoasting, "decided by the room entrance, no longer waits for a full 2 m")
         let entry = e
-        let misleading = feature(4400) // 有读数，但不是可用于此处定位的地图观测
+        let misleading = feature(4400) // has a reading, but not a map observation usable for positioning here
         for _ in 0..<48 {
             let previous = e
             e = loc.step(delta: Point2(25, 0), feature: misleading)
@@ -172,7 +172,7 @@ final class InertialCoastTests: XCTestCase {
         loc.moveParticlesForTesting(fraction: 0.2, to: Point2(3000, 300), spreadCm: 0)
         for _ in 0..<4 {
             e = loc.step(delta: Point2(25, 0), feature: feature(3000))
-            XCTAssertTrue(e.inertialCoasting, "远处有图不等于本地重锚")
+            XCTAssertTrue(e.inertialCoasting, "a map far away is not a local re-anchor")
         }
         XCTAssertGreaterThan(e.updates, entry.updates)
         XCTAssertEqual(e.position.x, entry.position.x + 100, accuracy: 0.001)
@@ -196,7 +196,7 @@ final class InertialCoastTests: XCTestCase {
         for _ in 0..<6 {
             truth = truth + Point2(25, 0)
             e = loc.step(delta: Point2(26, 0), feature: feature(truth.x), magneticReadingFresh: false)
-            XCTAssertTrue(e.inertialCoasting, "旧读数不能结束续航")
+            XCTAssertTrue(e.inertialCoasting, "an old reading must not end coasting")
         }
         let coastError = e.position.distance(to: truth)
         var reanchored: MagneticEstimate?

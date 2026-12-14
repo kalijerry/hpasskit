@@ -1,9 +1,9 @@
 import Foundation
 
-// 本文件只放公开数据类型。几何约定见 RouteGeometry.swift 顶部注释：
-// 屏幕坐标系，+x 右、+y 下，单位 cm；带符号转角为正 = 右转。
+// This file only holds public data types. Geometry conventions are in the header comment of RouteGeometry.swift:
+// screen coordinates, +x right, +y down, in cm; positive signed turn angle = right turn.
 
-/// 转向。
+/// Turn direction.
 public enum TurnDirection: String {
     case straight
     case left
@@ -11,13 +11,13 @@ public enum TurnDirection: String {
     case uturn
 }
 
-/// 路线上的一个折点。
+/// A vertex on the route.
 public struct RouteNode: Hashable {
-    /// 位置（cm）
+    /// Position (cm)
     public var point: Point2
-    /// 是否为导航目标（商品所在通道点）
+    /// Whether this is a navigation target (aisle point of a product)
     public var isTarget: Bool
-    /// 自起点的累计里程（cm）
+    /// Cumulative distance from the start (cm)
     public var distanceFromStart: Double
 
     public init(point: Point2, isTarget: Bool = false, distanceFromStart: Double = 0) {
@@ -27,13 +27,13 @@ public struct RouteNode: Hashable {
     }
 }
 
-/// 一次转向。只收录**非直行**的折点。
+/// A turn. Only **non-straight** vertices are included.
 public struct RouteTurn {
-    /// 对应 Route.nodes 的下标
+    /// Index into Route.nodes
     public var nodeIndex: Int
-    /// 该折点的里程（cm）
+    /// Distance of this vertex along the route (cm)
     public var chainage: Double
-    /// 带符号转角（度），正 = 右转
+    /// Signed turn angle (degrees), positive = right
     public var angleDeg: Double
     public var direction: TurnDirection
 
@@ -45,13 +45,13 @@ public struct RouteTurn {
     }
 }
 
-/// 一条完整路线（已做共线化简）。
+/// A complete route (collinear points simplified).
 public struct Route {
     public var nodes: [RouteNode]
-    /// 折线总长（cm），不含转弯惩罚
+    /// Total polyline length (cm), without turn penalties
     public var length: Double
     public var turns: [RouteTurn]
-    /// 图上不可达、已被跳过的目标（原始坐标，未吸附）
+    /// Targets unreachable on the graph and skipped (original coordinates, not snapped)
     public var unreachableTargets: [Point2]
 
     public init(nodes: [RouteNode] = [], length: Double = 0,
@@ -64,28 +64,28 @@ public struct Route {
 
     public var points: [Point2] { nodes.map { $0.point } }
 
-    /// 按经过顺序排列的目标点。
+    /// Target points in visiting order.
     public var targetPoints: [Point2] { nodes.filter { $0.isTarget }.map { $0.point } }
 }
 
-/// 一次导航播报所需的全部信息。
+/// Everything needed for one navigation prompt.
 public struct NavHint {
     public var route: Route
-    /// 现在该做什么（窗口外一律 .straight）
+    /// What to do now (always .straight outside the window)
     public var direction: TurnDirection
-    /// 投影点的里程（cm）
+    /// Distance along the route of the projected point (cm)
     public var alongDistance: Double
-    /// 横向偏离路线的距离（cm）
+    /// Lateral offset from the route (cm)
     public var distanceToRoute: Double
-    /// 剩余里程（cm）
+    /// Remaining distance (cm)
     public var remainingDistance: Double
-    /// 到下一个转弯的距离（cm），后面没有转弯时为 nil
+    /// Distance to the next turn (cm); nil when no turns remain
     public var distanceToNextTurn: Double?
-    /// 到下一个目标的距离（cm），后面没有目标时为 nil
+    /// Distance to the next target (cm); nil when no targets remain
     public var distanceToNextTarget: Double?
     public var isOffRoute: Bool
-    /// 产生这条播报的定位质量（`NavigationSession.onFix`；`onLocation` 当 reliable）。
-    /// 不是 reliable / degraded 时 direction 一律 .straight，界面不该出转向。
+    /// Quality of the fix that produced this prompt (`NavigationSession.onFix`; `onLocation` counts as reliable).
+    /// Unless reliable / degraded, direction is always .straight and the UI should not show turns.
     public var quality: FixQuality = .reliable
 
     public init(route: Route,
@@ -107,29 +107,29 @@ public struct NavHint {
     }
 }
 
-/// 规划器参数。长度单位均为 cm，角度单位均为度。
+/// Planner parameters. Lengths in cm, angles in degrees.
 public struct RoutePlannerConfig {
-    /// |转角| 小于该值视为直行
+    /// |Turn angle| below this counts as straight
     public var turnThresholdDeg: Double = 45
-    /// |转角| 大于该值视为掉头
+    /// |Turn angle| above this counts as a U-turn
     public var uturnThresholdDeg: Double = 135
-    /// 每个“算作转弯”的折点在搜索代价中追加的惩罚
+    /// Search cost penalty added for each vertex that "counts as a turn"
     public var turnPenaltyCm: Double = 200
-    /// 折点 |转角| 超过该值才算一次转弯（用于惩罚计数）
+    /// A vertex counts as a turn (for the penalty count) only when |turn angle| exceeds this
     public var turnPenaltyAngleDeg: Double = 25
-    /// 单次规划的目标数上限
+    /// Maximum number of targets per plan
     public var maxTargets: Int = 50
-    /// 距转弯多近才播报
+    /// How close to a turn before announcing it
     public var hintWindowCm: Double = 200
-    /// 横向偏离超过该值视为脱线
+    /// Lateral offset above this counts as off route
     public var offRouteDistanceCm: Double = 500
-    /// 连续多少次定位更新都脱线才重新规划（定位偶尔抖一下不要换路线）
+    /// Replan only after this many consecutive off-route fixes (do not switch routes on occasional jitter)
     public var offRouteConfirmUpdates: Int = 1
-    /// 新路线至少要比“裁剪后的旧路线”短这么多才替换
+    /// A new route must be at least this much shorter than the "trimmed old route" to replace it
     public var replanLengthDeltaCm: Double = 500
-    /// 节点合并 / 交点判定容差
+    /// Tolerance for merging nodes / detecting intersections
     public var junctionToleranceCm: Double = 1.0
-    /// 共线化简容差：中间点偏离前后连线不超过该值即删除（非严格相等）
+    /// Collinear simplification tolerance: a middle point within this of the line through its neighbours is removed (not strict equality)
     public var collinearToleranceCm: Double = 1.0
 
     public init() {}

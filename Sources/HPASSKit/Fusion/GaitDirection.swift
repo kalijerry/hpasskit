@@ -1,18 +1,18 @@
 import Foundation
 
-/// 人相对手机往哪个方向走：手机朝前、人往后退 / 横着走时，计步航向（= 手机朝向）会把位置推反。
+/// Which way the person walks relative to the phone: when the phone faces forward but the person walks backwards / sideways, step heading (= phone heading) pushes the position the wrong way.
 ///
-/// 原理：每一步里，身体沿行走方向的水平加速度和竖直加速度在步频上有固定相位差
-/// （实测 iPhone 手持看屏往前走 ≈ +75°，见 docs/gait-direction.md）。往后退时行走方向反了，
-/// 投到「手机前向」上的那一路就差 180°；横着走时主要落在手机左右轴上。
-/// 所以把水平加速度的步频分量按竖直分量相位旋回 75°，得到的二维向量就指向真实行走方向（相对手机）。
+/// Principle: within each step, horizontal acceleration along the walking direction and vertical acceleration have a fixed phase difference at the step frequency
+/// (measured ≈ +75° for an iPhone held for reading while walking forward; see docs/gait-direction.md). Walking backwards reverses the walking direction,
+/// so the component projected on "phone forward" is 180° off; walking sideways puts it mainly on the phone's left-right axis.
+/// So rotating the step-frequency component of horizontal acceleration back by 75° using the vertical component's phase gives a 2D vector pointing in the real walking direction (relative to the phone).
 ///
-/// 只在手持看屏 / 竖持（手机前向有几何意义）时判断。
+/// Only judged when held for reading / upright (where phone forward has geometric meaning).
 struct GaitDirectionDetector {
     enum Direction: Equatable {
         case forward, backward, left, right
 
-        /// 加在手机航向上的偏角（rad，顺时针为正，与 FusionEKF 的 x = sin θ、y = cos θ 一致）。
+        /// Offset added to the phone heading (rad, clockwise positive, consistent with FusionEKF's x = sin θ, y = cos θ).
         var offset: Double {
             switch self {
             case .forward: return 0
@@ -22,8 +22,8 @@ struct GaitDirectionDetector {
             }
         }
 
-        /// 连续多少步同一证据才切换。往前走的离线数据里：单步「后退」证据最多连 2 步，
-        /// 两步窗「侧走」证据（质量 > 0.5）最多连 3 步。
+        /// How many consecutive steps of the same evidence before switching. In offline forward-walking data, single-step "backwards" evidence ran at most 2 steps in a row,
+        /// and two-step-window "sideways" evidence (quality > 0.5) at most 3.
         var confirmSteps: Int {
             switch self {
             case .forward: return 2
@@ -33,19 +33,19 @@ struct GaitDirectionDetector {
         }
     }
 
-    /// 每步给出的判定。
+    /// Decision per step.
     struct Decision: Equatable {
-        /// 推步方向（相对手机航向）。
+        /// Direction to push the step (relative to the phone heading).
         var offset: Double
-        /// 先把待定的步（攒着没推的、先按原方向推了的）全部按 offset 重推一遍。
+        /// First re-push all pending steps (held back, or pushed in the old direction) with offset.
         var flush = false
-        /// 这一步先攒着不推。
+        /// Hold this step back for now.
         var hold = false
-        /// 这一步照常推，但记下来：之后确认换方向时要按新方向重推。
+        /// Push this step as usual, but remember it: re-push in the new direction if a direction change is confirmed later.
         var provisional = false
     }
 
-    /// 前向行走时水平（沿行走方向）相对竖直的步频相位差。
+    /// Phase of horizontal (along walking direction) relative to vertical at the step frequency when walking forward.
     static let phaseRad = FusionMath.radians(75)
     private static let windowMs: Int64 = 2_600
 
@@ -62,7 +62,7 @@ struct GaitDirectionDetector {
     private(set) var state: Direction = .forward
     private var candidate: Direction?
     private var run = 0
-    /// 待定的步数（先推了的 + 攒着的）。
+    /// Number of pending steps (pushed early + held back).
     private var pending = 0
     private(set) var diagnostics = GaitDirectionDiagnostics()
 
@@ -74,7 +74,7 @@ struct GaitDirectionDetector {
         diagnostics = d
     }
 
-    /// 每个 IMU 样本调用一次（设备系加速度，含重力；up / forward 为设备系单位向量）。
+    /// Call once per IMU sample (device-frame acceleration including gravity; up / forward are device-frame unit vectors).
     mutating func record(tMs: Int64, accel a: FusionVec3, up: FusionVec3, forward: FusionVec3, yaw: Double) {
         let f = forward.horizontal(up: up)
         guard f.norm > 0.3, a.norm.isFinite else { return }
@@ -88,23 +88,23 @@ struct GaitDirectionDetector {
         if let i = samples.firstIndex(where: { tMs - $0.t <= Self.windowMs }), i > 0 { samples.removeFirst(i) }
     }
 
-    /// 检出一步时调用。`handheld` = 当前携带方式下手机前向就是人面朝的方向（看屏 / 竖持 / 未知）。
+    /// Call when a step is detected. `handheld` = in the current carry mode phone forward is the direction the person faces (reading / upright / unknown).
     mutating func step(tMs: Int64, handheld: Bool) -> Decision {
         let previous = steps.last
         steps.append(tMs)
         if steps.count > 3 { steps.removeFirst(steps.count - 3) }
-        // 停下来再走、换了拿法：回到默认的「往前」，待定的按原方向放掉。
+        // Stopped and walked again, or changed grip: back to the default "forward", pending steps released in the original direction.
         if !handheld || previous.map({ tMs - $0 > 1_500 }) ?? true {
             return fallBack(to: .forward)
         }
-        // 没有证据（含转弯中）或与当前方向一致：不算连续，待定的按当前方向放掉。
-        //（Android 手持数据里转弯段会零星交替出现后退 / 横走证据。）
+        // No evidence (including mid-turn) or consistent with the current direction: not a streak; pending steps released in the current direction.
+        // (In Android handheld data, turns show sporadic alternating backwards / sideways evidence.)
         guard let e = evidence(), e != state else { return fallBack(to: state) }
         var flush = false
         if candidate == e {
             run += 1
         } else {
-            // 新候选（或换了候选）：前面待定的按当前方向放掉，从这一步重新计数。
+            // New candidate (or changed candidate): release earlier pending steps in the current direction and restart counting from this step.
             flush = pending > 0
             candidate = e
             run = 1
@@ -120,7 +120,7 @@ struct GaitDirectionDetector {
             if e != .forward { diagnostics.nonForwardSwitches += 1 }
             return Decision(offset: e.offset, flush: true)
         }
-        // 第一步证据照常推（单步误判很常见，别让点顿一下）；连续两步起才攒着。
+        // Push the first step of evidence as usual (single-step misjudgements are common; do not make the dot hesitate); hold back from the second consecutive step.
         if run == 1 { return Decision(offset: state.offset, flush: flush, provisional: true) }
         diagnostics.holds += 1
         return Decision(offset: state.offset, flush: flush, hold: true)
@@ -135,7 +135,7 @@ struct GaitDirectionDetector {
         return Decision(offset: state.offset, flush: had)
     }
 
-    /// 单步窗判后退 / 往前，两步窗（一个步幅，左右脚晃动抵消）判侧走。
+    /// One-step window decides backwards / forward; two-step window (one stride, left/right sway cancels) decides sideways.
     private func evidence() -> Direction? {
         guard steps.count >= 2 else { return nil }
         let one = harmonic(from: steps[steps.count - 2], to: steps[steps.count - 1])
@@ -160,13 +160,13 @@ struct GaitDirectionDetector {
         return nil
     }
 
-    /// 窗口 [start, end] 内的步频一次谐波：返回行走方向向量（手机前 / 右轴分量）和水平谐波幅度。
+    /// First harmonic at the step frequency within [start, end]: returns the walking direction vector (components on phone forward / right axes) and horizontal harmonic amplitude.
     private func harmonic(from start: Int64, to end: Int64) -> (wf: Double, wr: Double, power: Double)? {
         let dur = end - start
         guard (280...1200).contains(dur) else { return nil }
         let rows = samples.filter { $0.t > start && $0.t <= end }
         guard rows.count >= 9, let y0 = rows.first?.yaw, let y1 = rows.last?.yaw else { return nil }
-        // 这一步里手机转了 > 25°（转弯、换手）：相位关系不可靠
+        // The phone turned > 25° within this step (turning, switching hands): the phase relation is unreliable
         if abs(FusionMath.wrapPi(y1 - y0)) > FusionMath.radians(25) { return nil }
         let n = Double(rows.count)
         let mv = rows.reduce(0) { $0 + $1.v } / n
@@ -182,8 +182,8 @@ struct GaitDirectionDetector {
         }
         let vAbs = hypot(vc, vs)
         let hAbs = hypot(hypot(fc, fs), hypot(rc, rs))
-        // 步频幅度（2|X|/n，m/s²）：竖直 < 0.5 不像在走路；水平 < 0.25 判不出方向
-        //（实测往前走水平幅度 P1 = 0.34、中位 1.0，竖直 P1 = 1.0）。
+        // Step-frequency amplitude (2|X|/n, m/s²): vertical < 0.5 does not look like walking; horizontal < 0.25 cannot give a direction
+        // (measured walking forward: horizontal amplitude P1 = 0.34, median 1.0; vertical P1 = 1.0).
         guard 2 * vAbs / n > 0.5, 2 * hAbs / n > 0.25 else { return nil }
         // Re(X · conj(V) · e^{-iφ0}) / |V|
         let k = (cos(Self.phaseRad), -sin(Self.phaseRad))
@@ -195,7 +195,7 @@ struct GaitDirectionDetector {
     }
 }
 
-/// 会话统计（无时间戳）。
+/// Session statistics (no timestamps).
 public struct GaitDirectionDiagnostics: Codable, Equatable {
     init(holds: Int = 0, switches: Int = 0, nonForwardSwitches: Int = 0) {
         self.holds = holds; self.switches = switches; self.nonForwardSwitches = nonForwardSwitches

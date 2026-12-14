@@ -2,10 +2,10 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// 手机朝前（看屏），人往后退 / 横着走：推步方向要跟真实行走方向，而不是手机朝向。
+/// Phone facing forward (looking at the screen) while the user walks backward / sideways: step propagation must follow the true walking direction, not the phone heading.
 final class GaitDirectionTests: XCTestCase {
-    /// `walkYaw`：真实行走方向相对手机朝向（逆时针，rad）。手机一直朝地图 +y。
-    /// `segments`：(起始秒, 行走方向) 分段。
+    /// `walkYaw`: true walking direction relative to the phone heading (counter-clockwise, rad). The phone always faces map +y.
+    /// `segments`: (start second, walking direction) segments.
     private func simulate(_ segments: [(Double, Double)], seconds: Double = 13, enabled: Bool = true,
                           apAmplitude: Double = 1.6) -> [FusionOutput] {
         var cfg = FusionConfig.live(hasCorridors: false, compass: false, carryMotion: true, mapAreaM2: 500)
@@ -20,7 +20,7 @@ final class GaitDirectionTests: XCTestCase {
             let t = Double(i) * 0.02
             let walk = segments.last { $0.0 <= t }?.1 ?? 0
             let phase = 2 * Double.pi * t / 0.60
-            let ap = -apAmplitude * sin(phase)          // 沿行走方向
+            let ap = -apAmplitude * sin(phase)          // along the walking direction
             let worldX = -sin(walk) * ap
             let worldY = cos(walk) * ap
             let worldZ = FusionMath.gravity + 2.5 * cos(phase)
@@ -50,9 +50,9 @@ final class GaitDirectionTests: XCTestCase {
     func testWalkingBackwardMovesBackward() throws {
         let rows = simulate([(0, Double.pi)])
         let d = try displacement(rows, from: 0, to: 13_000)
-        XCTAssertLessThan(d.y, -700, "倒着走应该往 −y 走：\(d)")
+        XCTAssertLessThan(d.y, -700, "walking backward should move toward −y: \(d)")
         let legacy = try displacement(simulate([(0, Double.pi)], enabled: false), from: 0, to: 13_000)
-        XCTAssertGreaterThan(legacy.y, 700)  // 旧逻辑按手机朝向往前推
+        XCTAssertGreaterThan(legacy.y, 700)  // old logic pushes forward along the phone heading
     }
 
     func testForwardThenBackwardThenForward() throws {
@@ -61,7 +61,7 @@ final class GaitDirectionTests: XCTestCase {
         let back = try displacement(rows, from: 4_500, to: 8_900)
         let again = try displacement(rows, from: 9_000, to: 14_000)
         XCTAssertGreaterThan(fwd.y, 250)
-        // 确认要 3 步，期间先攒着不推，确认后整段补推：这一段净位移应明显往后
+        // Confirmation takes 3 steps; steps are held meanwhile and pushed as a whole once confirmed: the net displacement must clearly be backward
         XCTAssertLessThan(back.y, -150, "\(back)")
         XCTAssertGreaterThan(again.y, 150, "\(again)")
         let end = try XCTUnwrap(rows.last).position
@@ -69,7 +69,7 @@ final class GaitDirectionTests: XCTestCase {
     }
 
     func testSidestepMovesSideways() throws {
-        // 行走方向逆时针 90°（手机朝 +y，人往 −x，即左边）
+        // Walking direction 90° counter-clockwise (phone faces +y, user walks toward −x, i.e. left)
         let rows = simulate([(0, Double.pi / 2)])
         let d = try displacement(rows, from: 0, to: 13_000)
         XCTAssertLessThan(d.x, -500, "\(d)")
@@ -79,7 +79,7 @@ final class GaitDirectionTests: XCTestCase {
     }
 
     func testWeakGaitSignalStaysForward() throws {
-        // 水平分量几乎没有（手机拿得很稳）：判不出来就按手机朝向走，不攒着不动
+        // Almost no horizontal component (phone held very still): if undecidable, follow the phone heading instead of holding still
         let rows = simulate([(0, Double.pi)], apAmplitude: 0.02)
         let d = try displacement(rows, from: 0, to: 13_000)
         XCTAssertGreaterThan(d.y, 700)

@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// 刚体变换代数、特征地图旁注的 frameId 规则、map.json 几何读写层、RoomMapBuilder 的段级参数。
+/// Rigid transform algebra, frameId rules for the feature-map sidecar, the map.json geometry read/write layer, RoomMapBuilder segment parameters.
 final class MapTransformAlgebraTests: XCTestCase {
     func rnd(_ g: inout SplitMix) -> MapARTransform {
         MapARTransform(pRef: Point2(g.d(-2000, 2000), g.d(-2000, 2000)), aRef: Point2(g.d(-2000, 2000), g.d(-2000, 2000)), phi: g.d(-4, 4))
@@ -35,7 +35,7 @@ final class MapTransformAlgebraTests: XCTestCase {
     }
 
     func testSegmentToMapInBaseFrame() {
-        // 段坐标 → AR → 地图：和直接两步变换一致
+        // Segment coordinates → AR → map: same as applying the two transforms directly
         let seg = MapARTransform(pRef: Point2(300, 200), aRef: Point2(10, 20), phi: 0.4)
         let frame = MapARTransform(pRef: Point2(150, 120), aRef: .zero, phi: -1.1)
         let t = ScanRegistry.ScanRecord.toMapInBaseFrame(scanAlign: seg, frameAlign: frame)
@@ -50,9 +50,9 @@ final class WorldMapFrameIdTests: XCTestCase {
     func testFrameIdRule() throws {
         let s = WorldMapSidecar(createdMs: 1, source: "scan-append", mapId: "m", arAlign: align, frameId: "F")
         let far = align.translated(by: Point2(300, 0))
-        XCTAssertTrue(s.isCompatible(with: far, frameId: "F"), "同一个 frameId：arAlign 差 3 m 也兼容（原点平移过）")
-        XCTAssertFalse(s.isCompatible(with: align, frameId: "G"), "frameId 不同：arAlign 一样也不兼容")
-        XCTAssertTrue(s.isCompatible(with: align, frameId: nil), "地图没有 frameId：退回 arAlign 规则")
+        XCTAssertTrue(s.isCompatible(with: far, frameId: "F"), "same frameId: compatible even with arAlign 3 m apart (origin shifted)")
+        XCTAssertFalse(s.isCompatible(with: align, frameId: "G"), "different frameId: not compatible even with the same arAlign")
+        XCTAssertTrue(s.isCompatible(with: align, frameId: nil), "map has no frameId: fall back to the arAlign rule")
         XCTAssertFalse(s.isCompatible(with: far, frameId: nil))
         var old = s; old.frameId = nil
         XCTAssertTrue(old.isCompatible(with: align, frameId: "F"))
@@ -60,7 +60,7 @@ final class WorldMapFrameIdTests: XCTestCase {
         let back = try XCTUnwrap(WorldMapSidecar.decode(try s.encoded()))
         XCTAssertEqual(back, s)
         XCTAssertEqual(back.version, 1)
-        // 老旁注（没有 frameId 键）照样能读
+        // Old sidecars (no frameId key) still load
         let legacy = Data(#"{"version":1,"createdMs":5,"source":"scan","arAlign":{"phi":0,"pRefX":1,"pRefY":2,"aRefX":0,"aRefY":0}}"#.utf8)
         XCTAssertNil(try XCTUnwrap(WorldMapSidecar.decode(legacy)).frameId)
     }
@@ -71,7 +71,7 @@ final class WorldMapFrameIdTests: XCTestCase {
         let mapAlign = align.translated(by: Point2(50, 100))
         XCTAssertTrue(sh.isCompatible(with: mapAlign))
         XCTAssertEqual(sh.frameId, "F")
-        // 原来的旁注：有 frameId 时仍兼容平移后的地图；没有 frameId 时不兼容（所以需要 frameId）
+        // Original sidecar: with a frameId still compatible with a shifted map; without one not compatible (hence frameId)
         XCTAssertTrue(s.isCompatible(with: mapAlign, frameId: "F"))
         var noId = s; noId.frameId = nil
         XCTAssertFalse(noId.isCompatible(with: mapAlign, frameId: "F"))
@@ -96,7 +96,7 @@ final class MapGeometryTests: XCTestCase {
             let c = MapGeometry.rectCenter(topLeft: tl, width: 160, height: 90, rotationDeg: rot)
             XCTAssertEqual(MapGeometry.rectTopLeft(center: c, width: 160, height: 90, rotationDeg: rot).distance(to: tl), 0, accuracy: 1e-9)
         }
-        // 刚体变换：中心跟着走，左上角换回来
+        // Rigid transform: the centre moves with it, the top-left corner is derived back
         let e: [String: Any] = ["shapeType": "MapShelf", "code": "Room-table-1", "x": 100.0, "y": 200.0, "width": 160.0, "height": 90.0, "rotation": 0.0]
         let t = MapARTransform(pRef: Point2(500, 500), aRef: Point2(0, 0), phi: Double.pi / 2)
         let r0 = MapGeometry.rect(e)!, r1 = MapGeometry.rect(MapGeometry.transform(element: e, by: t))!
@@ -124,7 +124,7 @@ final class MapGeometryTests: XCTestCase {
         let sq = [Point2(0, 0), Point2(400, 0), Point2(400, 400), Point2(0, 400)]
         let moved = sq.map { $0 + Point2(10, 0) }
         XCTAssertTrue(MapGeometry.sameRoom(sq, moved))
-        XCTAssertFalse(MapGeometry.sameRoom(sq, sq.map { $0 * 0.5 }), "面积比 4：不是同一个房间")
+        XCTAssertFalse(MapGeometry.sameRoom(sq, sq.map { $0 * 0.5 }), "area ratio 4: not the same room")
         XCTAssertEqual(MapGeometry.shareInside(moved, [sq]), 390.0 / 400, accuracy: 0.03)
         XCTAssertTrue(MapGeometry.isWithin(sq, Point2(420, 200), marginCm: 30))
         XCTAssertFalse(MapGeometry.isWithin(sq, Point2(440, 200), marginCm: 30))
@@ -153,17 +153,17 @@ final class RoomMapBuilderScanTests: XCTestCase {
         XCTAssertEqual(MapGeometry.num(r["geometryVersion"]), 77)
         XCTAssertEqual(r["originOffsetCm"] as? [Double], [0, 0])
         XCTAssertEqual(Set(MapGeometry.units(r).map(\.id)), ["s2-office", "s2-wc", "s2-lift", "s2-store", "s2-hall"])
-        // 新键之外和老输出一样
+        // Apart from the new keys, same as the old output
         var stripped = r
         for k in ["frameId", "geometryVersion", "originOffsetCm"] { stripped.removeValue(forKey: k) }
         XCTAssertEqual(MapGeometry.units(plain).count, MapGeometry.units(stripped).count)
-        // 标签 / 连接体的编号跟着单元编号变，其余元素一样
+        // Tag / connector ids follow the unit ids; other elements unchanged
         func core(_ r: [String: Any]) -> NSArray? {
             (r["mapElementList"] as? [[String: Any]])?.filter { !MapGeometry.derivedTypes.contains($0["shapeType"] as? String ?? "") } as NSArray?
         }
         XCTAssertEqual(core(plain), core(stripped))
         XCTAssertEqual(try StoreDataLoader.loadMap(try MapGeometry.data(r)).frameId, "F9")
-        // 单房间：默认编号 R1，带前缀 s3-R1
+        // Single room: default id R1, with prefix s3-R1
         var one = RoomMapBuilder.Input()
         one.walls = inp.walls
         let u = MapGeometry.units(try MapGeometry.root(try RoomMapBuilder.build(one, name: "x", unitIdPrefix: "s3-").json))
@@ -177,7 +177,7 @@ final class RoomMapBuilderScanTests: XCTestCase {
         XCTAssertEqual(u.id, "s2-R2")
         XCTAssertEqual(u.floor, big)
         XCTAssertEqual(u.category, IMDFUnitCategory.suggest(roomPlanSection: "bathroom") ?? "room")
-        // 没有地面：墙端点凸包；有楼梯 → stairs
+        // No floor: convex hull of wall endpoints; stairs present → stairs
         let walls = [RoomMapBuilder.Item(category: "wall", center: Point2(2, 0), width: 4, depth: 0, height: 2.5, yaw: 0),
                      RoomMapBuilder.Item(category: "wall", center: Point2(2, 3), width: 4, depth: 0, height: 2.5, yaw: 0)]
         let v = try XCTUnwrap(RoomMapBuilder.roomUnit(floors: [], walls: walls, sectionLabel: nil, hasStairs: true, index: 0))

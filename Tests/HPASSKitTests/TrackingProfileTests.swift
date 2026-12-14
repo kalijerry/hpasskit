@@ -1,10 +1,10 @@
 import XCTest
 @testable import HPASSKit
 
-/// 跟踪配置档（MagneticConfig.tracking）：已知起点时不远跳、丢了只在附近找回。
+/// Tracking profile (MagneticConfig.tracking): no far jumps from a known start, recovery only nearby when lost.
 final class TrackingProfileTests: XCTestCase {
 
-    /// 沿 x 变化的磁场（m 为单位），30 m 内不重复。
+    /// A field varying along x (in m), no repeats within 30 m.
     private func g(_ xCm: Double) -> MagneticFeature {
         let x = xCm / 100
         let bz = -42 + 6 * sin(0.9 * x) + 4 * sin(0.37 * x + 1) + 2 * sin(1.7 * x + 0.5)
@@ -12,8 +12,8 @@ final class TrackingProfileTests: XCTestCase {
         return MagneticFeature(total: (bz * bz + bh * bh).squareRoot(), vertical: bz, horizontal: bh)
     }
 
-    /// 60 m × 4 m 的走廊，磁场每 `period` cm 重复一次（默认 30 m：x 和 x + 30 m 完全一样，远处的「长得像」；nil = 不重复）。
-    /// hole：第一段里这一段 x 范围没有磁场数据（没采过）。
+    /// A 60 m × 4 m corridor whose field repeats every `period` cm (default 30 m: x and x + 30 m are identical, far places "look alike"; nil = no repeat).
+    /// hole: this x range of the first stretch has no field data (unsurveyed).
     private func world(hole: ClosedRange<Double>? = nil, period: Double? = 3000) -> MagneticFieldMap {
         let w = 6000.0, h = 400.0, cell = 50.0
         let cols = Int(w / cell), rows = Int(h / cell)
@@ -29,7 +29,7 @@ final class TrackingProfileTests: XCTestCase {
         return MagneticFieldMap(widthCm: w, heightCm: h, cellCm: cell, cells: cells, sigmas: sig)
     }
 
-    /// 计步：步长多 2%，航向偏 2°
+    /// Steps: 2% long, heading off by 2°
     private func pdr(_ d: Point2) -> Point2 {
         let a = 2.0 * Double.pi / 180
         return Point2((d.x * cos(a) - d.y * sin(a)) * 1.02, (d.x * sin(a) + d.y * cos(a)) * 1.02)
@@ -45,7 +45,7 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertNil(c.localRecoveryGlobalAfterCm)
         XCTAssertNil(c.trackingOdometry)
         XCTAssertEqual(c.randomInjectionConverged, 0.003)
-        // 似然标定的开关默认关：冷启动 / 私有场景的行为不变
+        // The likelihood calibration switch is off by default: cold-start / private-site behaviour unchanged
         XCTAssertEqual(c.observationSigmaFloorUT, 1.5)
         XCTAssertEqual(c.likelihoodTemperature, 1.5)
         XCTAssertEqual(c.magneticCorrelationCm, 0)
@@ -53,7 +53,7 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertEqual(c.featureWeights.0, 1.0); XCTAssertEqual(c.featureWeights.1, 1.0); XCTAssertEqual(c.featureWeights.2, 0.5)
     }
 
-    /// 视觉里程计跟踪档和实时定位页原来的写法数值一致
+    /// The visual-odometry tracking profile matches the original values on the live positioning page
     func testVIOProfileMatchesAppValues() {
         let c = MagneticConfig.tracking(odometry: .vio)
         XCTAssertEqual(c.initialHeadingBiasSigmaDeg, 5)
@@ -89,7 +89,7 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertEqual(p.trackingOdometry, .pdr)
     }
 
-    /// 运动来源换了（视觉里程计没对齐 / 跟丢时计步在推）：setOdometry 换成对应那套参数；冷启动配置不受影响
+    /// Motion source changed (steps push while visual odometry is unaligned / lost): setOdometry switches to the matching parameters; the cold-start config is unaffected
     func testSetOdometrySwitchesProfile() {
         func odoFields(_ c: MagneticConfig) -> [Double] {
             [c.initialHeadingBiasSigmaDeg, c.headingBiasWalkDegPerM, c.positionNoiseFraction,
@@ -102,14 +102,14 @@ final class TrackingProfileTests: XCTestCase {
         loc.setOdometry(.pdr)
         XCTAssertEqual(loc.config.trackingOdometry, .pdr)
         XCTAssertEqual(odoFields(loc.config), odoFields(pdr))
-        XCTAssertTrue(loc.config.localRecovery)                // 跟踪策略不变
+        XCTAssertTrue(loc.config.localRecovery)                // tracking policy unchanged
         loc.setOdometry(.vio)
         XCTAssertEqual(odoFields(loc.config), odoFields(vio))
-        // 不知道朝向的计步档：起始朝向 1σ 仍是 30°
+        // Step profile with unknown heading: start heading 1σ is still 30°
         let unk = MagneticLocalizer(field: world(), config: .tracking(odometry: .vio, headingKnown: false), seed: 3)
         unk.setOdometry(.pdr)
         XCTAssertEqual(unk.config.initialHeadingBiasSigmaDeg, 30)
-        // 冷启动配置（不是跟踪档）：什么都不变
+        // Cold-start config (not a tracking profile): nothing changes
         let cold = MagneticLocalizer(field: world(), seed: 3)
         let before = odoFields(cold.config)
         cold.setOdometry(.vio)
@@ -117,8 +117,8 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertEqual(odoFields(cold.config), before)
     }
 
-    /// 已知起点，路上有一段 15 m 没采过磁场；30 m 外有一模一样、而且有数据的地方。
-    /// 跟踪档：那一段靠推算走过去，估计不会跳到远处长得像的地方。
+    /// Known start, a 15 m stretch on the way has no field survey; 30 m away is an identical place with data.
+    /// Tracking profile: that stretch is crossed by dead reckoning and the estimate does not jump to the far look-alike.
     func testNoFarJumpWhenFarLookAlikeExists() {
         let map = world(hole: 1000...2500)
         for odo in OdometrySource.allCases {
@@ -131,15 +131,15 @@ final class TrackingProfileTests: XCTestCase {
                 truth = truth + step
                 let e = loc.step(delta: pdr(step), feature: g(truth.x))
                 if e.converged { maxErr = max(maxErr, e.position.distance(to: truth)) }
-                XCTAssertTrue(e.converged, "\(odo) 在 x = \(truth.x) 判丢了")
+                XCTAssertTrue(e.converged, "\(odo) declared lost at x = \(truth.x)")
             }
-            XCTAssertLessThan(maxErr, 300, "\(odo)：最大误差 \(Int(maxErr)) cm")
+            XCTAssertLessThan(maxErr, 300, "\(odo): max error \(Int(maxErr)) cm")
             XCTAssertEqual(loc.lostCount, 0)
         }
     }
 
-    /// 已知起点，中途自己判丢（置信度持续低，这里直接调 loseTrack）：找回中心是按推算平移的最后可靠位置、半径有上限，
-    /// 新粒子只撒在这个圆里（圆只管注入，不管已有粒子）；不跳到 30 m 外长得像的地方，走一段之后重新有把握，位置仍然对。
+    /// Known start, declares itself lost midway (confidence low for a while, here loseTrack is called directly): the recovery centre is the last reliable position shifted by dead reckoning, with a capped radius;
+    /// new particles are spawned only inside this circle (it only governs injection, not existing particles); no jump to the look-alike 30 m away, confident again after a while, position still right.
     func testLocalRecoveryAfterOwnLoss() {
         let map = world()
         let loc = MagneticLocalizer(field: map, config: .tracking(odometry: .pdr), seed: 5)
@@ -156,21 +156,21 @@ final class TrackingProfileTests: XCTestCase {
             let e = loc.step(delta: pdr(step), feature: g(truth.x))
             maxErr = max(maxErr, e.position.distance(to: truth))
             if let c = loc.localRecoveryCenter, let r = loc.localRecoveryRadiusCm {
-                XCTAssertLessThan(c.distance(to: truth), 300, "找回中心离真值太远")
+                XCTAssertLessThan(c.distance(to: truth), 300, "recovery centre too far from the truth")
                 XCTAssertLessThanOrEqual(r, MagneticConfig.tracking(odometry: .pdr).localRecoveryMaxCm)
             }
             if e.converged { recovered = true }
         }
-        XCTAssertTrue(recovered, "走了 18 m 还没重新有把握")
-        XCTAssertLessThan(maxErr, 1000, "找回期间跳到了别处：最大误差 \(Int(maxErr)) cm")
+        XCTAssertTrue(recovered, "still not confident after 18 m")
+        XCTAssertLessThan(maxErr, 1000, "jumped elsewhere during recovery: max error \(Int(maxErr)) cm")
         let e = loc.estimate()
         XCTAssertTrue(e.converged)
         XCTAssertLessThan(e.position.distance(to: truth), 300)
     }
 
-    /// 外部判定定错（蓝牙说离得很远 → declareLost）：不围着被否定的位置找。
-    /// 起点给错 15 m、锁在错的地方；外部粗定位（同 BLEAssist：没把握时权重 1、注入 20%，有把握后权重 0.3）
-    /// 把它拉回真实位置。
+    /// External verdict of a wrong fix (BLE says far away → declareLost): do not search around the rejected position.
+    /// Start given 15 m wrong and locked in the wrong place; an external coarse fix (like BLEAssist: weight 1 and 20% injection while unsure, weight 0.3 once confident)
+    /// pulls it back to the true position.
     func testExternalLostRecoversFromWrongStart() {
         let map = world(period: nil)
         let loc = MagneticLocalizer(field: map, config: .tracking(odometry: .pdr), seed: 9)
@@ -178,9 +178,9 @@ final class TrackingProfileTests: XCTestCase {
         loc.reset(start: truth + Point2(1500, 0), spreadCm: TrackingProfile.startSpreadCm)
         let step = Point2(25, 0)
         for _ in 0..<20 { truth = truth + step; loc.step(delta: pdr(step), feature: g(truth.x)) }
-        XCTAssertGreaterThan(loc.estimate().position.distance(to: truth), 1000, "前提：锁在了错的地方")
+        XCTAssertGreaterThan(loc.estimate().position.distance(to: truth), 1000, "precondition: locked in the wrong place")
         loc.declareLost()
-        XCTAssertNil(loc.localRecoveryCenter, "外部判定定错后不该围着被否定的位置找")
+        XCTAssertNil(loc.localRecoveryCenter, "after an external wrong-fix verdict, must not search around the rejected position")
         var e = loc.estimate()
         for k in 0..<120 {
             truth = truth + step
@@ -191,12 +191,12 @@ final class TrackingProfileTests: XCTestCase {
             e = loc.step(delta: pdr(step), feature: g(truth.x))
             if !loc.isConverged { XCTAssertNil(loc.localRecoveryCenter) }
         }
-        XCTAssertTrue(e.converged, "走了 30 m 还没重新有把握")
-        XCTAssertLessThan(e.position.distance(to: truth), 300, "没找回：误差 \(Int(e.position.distance(to: truth))) cm")
+        XCTAssertTrue(e.converged, "still not confident after 30 m")
+        XCTAssertLessThan(e.position.distance(to: truth), 300, "not recovered: error \(Int(e.position.distance(to: truth))) cm")
     }
 
-    /// 自己判丢之后在附近一直没找回（这里用 convergenceBlocked 拦着不让重新收敛）：
-    /// 走满 localRecoveryGlobalAfterCm 就改回全图找，不会永远围着一个可能是错的位置找。
+    /// After declaring itself lost it never recovers nearby (here convergenceBlocked prevents reconverging):
+    /// after localRecoveryGlobalAfterCm it reverts to a whole-map search instead of circling a possibly wrong position forever.
     func testLocalRecoveryFallsBackToGlobal() {
         let loc = MagneticLocalizer(field: world(period: nil), config: .tracking(odometry: .pdr), seed: 4)
         var truth = Point2(500, 200)
@@ -224,8 +224,8 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertNil(loc.localRecoveryCenter)
     }
 
-    /// 定到之后远处（30 m 外、磁场一模一样）突然长出一个更重的簇（这里直接把 95% 的粒子挪过去）：
-    /// 远跳要连续确认 jumpConfirmUpdates 次，确认期间原来的簇很轻也不判丢，估计不提前跳过去。
+    /// After a fix, a heavier cluster suddenly appears far away (30 m, identical field; here 95% of particles are moved there directly):
+    /// a far jump needs jumpConfirmUpdates consecutive confirmations; meanwhile the original cluster is not declared lost even if light, and the estimate does not jump early.
     func testFarClusterNeedsFullConfirmation() {
         let cfg = MagneticConfig.tracking(odometry: .pdr)
         let loc = MagneticLocalizer(field: world(), config: cfg, seed: 7)
@@ -235,18 +235,18 @@ final class TrackingProfileTests: XCTestCase {
         for _ in 0..<12 { truth = truth + step; loc.step(delta: pdr(step), feature: g(truth.x)) }
         XCTAssertTrue(loc.isConverged)
         loc.moveParticlesForTesting(fraction: 0.95, to: loc.estimate().position + Point2(3000, 0), spreadCm: 30)
-        // 每 2 步一次观测更新：确认满之前的 jumpConfirmUpdates − 1 次更新里都不能跳、不能判丢
+        // One observation update every 2 steps: no jump and no lost verdict in the jumpConfirmUpdates − 1 updates before confirmation
         for k in 0..<(2 * (cfg.jumpConfirmUpdates - 1)) {
             truth = truth + step
             let e = loc.step(delta: pdr(step), feature: g(truth.x))
-            XCTAssertTrue(e.converged, "第 \(k) 步判丢了（判丢后估计直接取远处的簇，绕过了确认）")
-            XCTAssertLessThan(e.position.distance(to: truth), 300, "第 \(k) 步提前跳到了远处")
+            XCTAssertTrue(e.converged, "declared lost at step \(k) (after lost the estimate takes the far cluster directly, bypassing confirmation)")
+            XCTAssertLessThan(e.position.distance(to: truth), 300, "jumped far away early at step \(k)")
         }
         XCTAssertEqual(loc.lostCount, 0)
     }
 
-    /// 稳健偏移估计：已知起点时先按起伏比，攒够 offsetWarmupUpdates 次更新才给整体偏移；
-    /// 偏移取中位数，偶尔的离群读数（+40 µT）不把它带偏。
+    /// Robust offset estimate: from a known start, compare undulation first and give an overall offset only after offsetWarmupUpdates updates;
+    /// the offset is a median, so occasional outlier readings (+40 µT) do not bias it.
     func testRobustOffsetWaitsForWindowAndIgnoresOutliers() {
         let cfg = MagneticConfig.tracking(odometry: .pdr)
         let loc = MagneticLocalizer(field: world(period: nil), config: cfg, seed: 21)
@@ -263,7 +263,7 @@ final class TrackingProfileTests: XCTestCase {
             if k % 14 == 0 { f = f + MagneticFeature(total: 40, vertical: 40, horizontal: 40) }
             let e = loc.step(delta: pdr(step), feature: f)
             if firstOffsetAt == nil, loc.currentOffset != nil { firstOffsetAt = e.updates }
-            if firstOffsetAt == nil { XCTAssertLessThan(e.updates, cfg.offsetWarmupUpdates, "攒够之前就给了偏移") }
+            if firstOffsetAt == nil { XCTAssertLessThan(e.updates, cfg.offsetWarmupUpdates, "offset given before warm-up finished") }
         }
         XCTAssertEqual(firstOffsetAt, cfg.offsetWarmupUpdates)
         let o = loc.currentOffset!
@@ -271,7 +271,7 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertEqual(o.vertical, off.vertical, accuracy: 1.5)
         XCTAssertEqual(o.horizontal, off.horizontal, accuracy: 1.5)
         XCTAssertLessThan(loc.estimate().position.distance(to: truth), 300)
-        // 原有行为（offsetWarmupUpdates = 0）：第一次更新就给偏移
+        // Original behaviour (offsetWarmupUpdates = 0): offset from the first update
         var old = cfg
         old.offsetWarmupUpdates = 0
         let l2 = MagneticLocalizer(field: world(period: nil), config: old, seed: 21)
@@ -282,24 +282,24 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertLessThan(l2.estimate().updates, cfg.offsetWarmupUpdates)
     }
 
-    /// 地磁残差的相关长度：同样的读数，按 6 m 才算一次独立观测时，一次更新后的粒子权重平得多（有效粒子比例高）；
-    /// 0 = 原有行为
+    /// Correlation length of magnetic residuals: with the same readings, counting one independent observation per 6 m gives much flatter particle weights after an update (higher effective particle share);
+    /// 0 = original behaviour
     func testMagneticCorrelationLengthSoftensUpdate() {
         func ratio(_ corr: Double) -> Double {
             var cfg = MagneticConfig.tracking(odometry: .pdr)
             cfg.magneticCorrelationCm = corr
             cfg.observationSigmaFloorUT = 1.5
-            cfg.hybridOffset = false          // 按绝对值比：第一次更新就有信息（起伏模式第一次的残差恒为 0）
+            cfg.hybridOffset = false          // compare absolute values: the first update carries information (in undulation mode the first residual is always 0)
             let loc = MagneticLocalizer(field: world(period: nil), config: cfg, seed: 2)
             loc.reset(start: Point2(1000, 200), spreadCm: 300)
             return loc.step(delta: Point2(50, 0), feature: g(1050)).effectiveRatio
         }
         let independent = ratio(0), correlated = ratio(600)
-        XCTAssertGreaterThan(correlated, independent + 0.1, "相关长度没有让更新变软：\(independent) → \(correlated)")
-        XCTAssertEqual(ratio(25), independent, accuracy: 1e-9, "相关长度短于一次更新的距离时等于原有行为")
+        XCTAssertGreaterThan(correlated, independent + 0.1, "correlation length did not soften the update: \(independent) → \(correlated)")
+        XCTAssertEqual(ratio(25), independent, accuracy: 1e-9, "a correlation length shorter than one update distance equals the original behaviour")
     }
 
-    /// --oracle-start（已知起点）跟踪从不用冷启动收敛门：就算命令行覆盖打开了它也关掉，其余覆盖照样生效。
+    /// --oracle-start (known start) tracking never uses the cold-start convergence gate: turned off even if the command line enables it; other overrides still apply.
     func testOracleTrackingConfigNeverUsesColdStartGate() {
         for odo in [OdometrySource.pdr, .vio] {
             let cfg = SessionEvaluator.oracleTrackingConfig(odometry: odo) { c in
@@ -314,7 +314,7 @@ final class TrackingProfileTests: XCTestCase {
         }
     }
 
-    /// 跟踪档的「丢了」门限：只有地磁时 0.1；用过外部位置先验（蓝牙 / 区域观测）之后照旧 0.2。
+    /// The tracking profile's "lost" threshold: 0.1 with magnetics only; 0.2 as before once an external position prior (BLE / region observation) is used.
     func testLostConfidenceTightensAfterExternalPrior() {
         let cfg = MagneticConfig.tracking(odometry: .pdr)
         XCTAssertEqual(cfg.lostConfidenceWithExternalPrior, TrackingProfile.lostConfidenceWithExternalPrior)
@@ -327,15 +327,15 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertEqual(loc.effectiveLostConfidence, TrackingProfile.lostConfidenceWithExternalPrior)
         loc.reset(start: Point2(500, 200), spreadCm: TrackingProfile.startSpreadCm)
         XCTAssertEqual(loc.effectiveLostConfidence, TrackingProfile.lostConfidence)
-        // 不是跟踪档：没有单独的门限，用过先验也不变
+        // Not a tracking profile: no separate threshold, unchanged after a prior
         let d = MagneticLocalizer(field: world(), config: MagneticConfig(), seed: 3)
         d.reset(start: Point2(500, 200))
         d.applyPositionPrior(Point2(500, 200), sigmaCm: 400, weight: 0.5)
         XCTAssertEqual(d.effectiveLostConfidence, MagneticConfig().lostConfidence)
     }
 
-    /// App 冷启动配置档（MagneticEngine.makeLocalizer，start == nil）：只靠地磁不报位置；
-    /// 评估的冷启动（ShadowLocalizer）用视觉里程计这一套，只有「只靠地磁报不报」不同（--no-mag-only-cold-fix 改成 App 的）。
+    /// App cold-start profile (MagneticEngine.makeLocalizer, start == nil): no position from magnetics alone;
+    /// the evaluation cold start (ShadowLocalizer) uses the visual-odometry set and differs only in "report on magnetics alone" (--no-mag-only-cold-fix switches to the App's).
     func testLiveColdStartProfile() {
         let v = MagneticConfig.liveColdStart(visualOdometry: true)
         let p = MagneticConfig.liveColdStart(visualOdometry: false)
@@ -365,7 +365,7 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertTrue(app.magOnlyColdStartSuppressed)
     }
 
-    /// 小场地（办公室 / 房间，没有蓝牙标签）只靠地磁的冷启动也报位置；大场地、面积不知道时照旧不报。
+    /// Small sites (office / room, no BLE tags) report a position from magnetic-only cold start too; large sites or unknown area still do not.
     func testLiveColdStartSmallVenueReportsMagOnly() {
         let office = MagneticConfig.liveColdStart(visualOdometry: false, mapAreaM2: 231)
         XCTAssertTrue(office.magOnlyColdStartReports)
@@ -374,7 +374,7 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertFalse(MagneticConfig.liveColdStart(visualOdometry: false, mapAreaM2: 4613).magOnlyColdStartReports)
         XCTAssertFalse(MagneticConfig.liveColdStart(visualOdometry: false, mapAreaM2: nil).magOnlyColdStartReports)
         XCTAssertFalse(MagneticConfig.liveColdStart(visualOdometry: false, mapAreaM2: 0).magOnlyColdStartReports)
-        // 其余参数和大场地一样
+        // Other parameters same as for large sites
         let big = MagneticConfig.liveColdStart(visualOdometry: false)
         XCTAssertEqual(office.hybridOffset, big.hybridOffset)
         XCTAssertEqual(office.initialHeadingBiasSigmaDeg, big.initialHeadingBiasSigmaDeg)
@@ -416,8 +416,8 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertGreaterThan(legacy[5] + legacy[6], uniform[5] + uniform[6] + 0.15)
     }
 
-    /// 小场地的冷启动搜索更强（SmallMapColdStart）：粒子更多、定到之后后台挑战者接着搜；大场地 / 面积不知道时照旧。
-    /// 评估的冷启动（ShadowLocalizer）传了地图面积就用同一套，不传（采集时的影子定位）照旧。
+    /// Stronger cold-start search on small sites (SmallMapColdStart): more particles, and a background challenger keeps searching after a fix; large sites / unknown area unchanged.
+    /// The evaluation cold start (ShadowLocalizer) uses the same set when given the map area, unchanged without it (shadow positioning while surveying).
     func testLiveColdStartSmallVenueSearch() {
         let office = MagneticConfig.liveColdStart(visualOdometry: false, mapAreaM2: 300)
         XCTAssertEqual(office.coldStartParticleCount, SmallMapColdStart.particleCount)
@@ -449,7 +449,7 @@ final class TrackingProfileTests: XCTestCase {
         duel.record(gain: 0, comparable: true)
         XCTAssertFalse(duel.supportsRelocation(threshold: threshold, corroborate: false)) // a single positive window is not enough
         XCTAssertFalse(duel.supportsRelocation(threshold: threshold, corroborate: true))
-        // 换个更大的最优窗口；原来的正证据仍算，负证据也仍算。
+        // Switch to a larger best window; earlier positive evidence still counts, and so does negative evidence.
         duel.record(gain: -7, comparable: true)
         duel.record(gain: 15, comparable: true)
         XCTAssertFalse(duel.supportsRelocation(threshold: threshold, corroborate: true)) // 12 - 8 < ln 100
@@ -458,7 +458,7 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertEqual(duel.updates, 6)
         duel.record(gain: 4, comparable: true)
         XCTAssertTrue(duel.supportsRelocation(threshold: threshold, corroborate: true))
-        // 不可比的窗口打断对决；不能用上轮累积的优势确认后面这一次强读数。
+        // An incomparable window breaks the duel; the lead accumulated last round must not confirm this later strong reading.
         XCTAssertFalse(duel.record(gain: 20, comparable: false))
         XCTAssertEqual(duel.updates, 0)
         duel.record(gain: 12, comparable: true)
@@ -471,9 +471,9 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertFalse(duel.supportsRelocation(threshold: threshold, corroborate: true))
     }
 
-    /// 冷启动挑战者：只靠地磁冷启动定到之后整团粒子锁到了错的地方（这里直接把粒子挪到 20 m 外），
-    /// 粒子权重是相对的，主滤波器自己照样「有把握」；后台挑战者从零搜到对的地方，在同一段观测上证据压过主滤波器，
-    /// 换过去，估计回到真值附近。
+    /// Cold-start challenger: after a magnetic-only cold-start fix the whole particle cloud locked onto the wrong place (here particles are moved 20 m away directly);
+    /// particle weights are relative, so the main filter still feels "confident"; the background challenger searches from scratch, finds the right place, outweighs the main filter on the same observations,
+    /// takes over, and the estimate returns near the truth.
     func testColdChallengerReplacesWrongLock() {
         assertChallengerCorrectsWrongLock(sustainedEvidence: false)
     }
@@ -489,7 +489,7 @@ final class TrackingProfileTests: XCTestCase {
     private func assertChallengerCorrectsWrongLock(sustainedEvidence: Bool, interruptDuel: Bool = false) {
         let map = world(period: nil)
         var cfg = MagneticConfig.liveColdStart(visualOdometry: false, mapAreaM2: 240)
-        XCTAssertTrue(cfg.inertialCoast, "产品档打开续航后，有地磁证据的错锁仍应能修正")
+        XCTAssertTrue(cfg.inertialCoast, "with coasting on in the product profile, a wrong lock with magnetic evidence should still be corrected")
         cfg.sustainedClusterEvidence = sustainedEvidence
         cfg.coldStartParticleCount = 4000
         cfg.coldChallengerParticleCount = 4000
@@ -507,10 +507,10 @@ final class TrackingProfileTests: XCTestCase {
             let step = Point2(25 * dir, 0)
             truth = truth + step
             let e = loc.step(delta: pdr(step), feature: g(truth.x), recordDiagnostics: interruptDuel)
-            XCTAssertFalse(e.inertialCoasting, "全覆盖地图的粒子在边界仍有图，不应因报告点越界进入续航")
+            XCTAssertFalse(e.inertialCoasting, "particles of a fully covered map still have map at the boundary; must not coast because the reported point is out of bounds")
             if e.converged && !moved {
-                XCTAssertTrue(loc.challengerActive, "只靠地磁冷启动定到之后挑战者就该在后台搜")
-                // 锁错：整团粒子挪到 20 m 外（航向偏差、步长比例不变）
+                XCTAssertTrue(loc.challengerActive, "the challenger should search in the background after a magnetic-only cold-start fix")
+                // Wrong lock: the whole cloud moved 20 m away (heading bias and step scale unchanged)
                 let wrong = Point2(truth.x < 3000 ? truth.x + 2000 : truth.x - 2000, 200)
                 if sustainedEvidence {
                     loc.simulateWrongLockForTesting(at: wrong, spreadCm: 40)
@@ -526,7 +526,7 @@ final class TrackingProfileTests: XCTestCase {
             if interruptDuel, !interruptedDuel, e.publicationEvidence?.challengerGate == "evidence" {
                 let before = loc.challengerDuels
                 if previousDuel == before {
-                    // 连比两窗后走满一窗，只有重复读数。下一条新读数到达时必须重新对决。
+                    // After comparing two windows, walk a full window with only repeated readings. The next new reading must trigger a new duel.
                     let gap = Point2(cfg.updateDistanceCm * dir, 0)
                     let missing = loc.step(delta: pdr(gap), feature: g(truth.x),
                                            magneticReadingFresh: false, recordDiagnostics: true)
@@ -542,22 +542,22 @@ final class TrackingProfileTests: XCTestCase {
             }
             if loc.challengerSwaps > 0 && lastErr < 200 { break }
         }
-        XCTAssertTrue(moved, "冷启动该定到")
-        XCTAssertTrue(lockedWrong, "挪走之后主滤波器先锁在错的地方")
+        XCTAssertTrue(moved, "cold start should fix")
+        XCTAssertTrue(lockedWrong, "after the move the main filter first locks in the wrong place")
         if interruptDuel { XCTAssertTrue(interruptedDuel) }
         XCTAssertGreaterThanOrEqual(loc.challengerDuels, 1)
         XCTAssertGreaterThanOrEqual(loc.challengerSwaps, 1)
         XCTAssertTrue(reportedRelocation)
-        XCTAssertLessThan(lastErr, 200, "换成挑战者之后应回到真值附近，误差 \(Int(lastErr)) cm")
+        XCTAssertLessThan(lastErr, 200, "should return near the truth after switching to the challenger, error \(Int(lastErr)) cm")
     }
 
-    /// 挑战者只在「只靠地磁的冷启动」里跑：已知起点、用过外部位置先验（蓝牙等）、没打开时都不跑。
+    /// The challenger only runs in "magnetic-only cold start": not with a known start, after an external position prior (BLE etc.), or when off.
     func testColdChallengerOnlyForMagOnlyColdStart() {
         let map = world(period: nil)
         var cfg = MagneticConfig.liveColdStart(visualOdometry: false, mapAreaM2: 240)
         cfg.coldStartParticleCount = 3000
         cfg.coldChallengerParticleCount = 3000
-        // 走 50 m（x 400 → 5400 cm），留在 60 m 走廊里：走出地图后收敛状态取决于浮点细节，macOS / Linux 会不一样
+        // Walk 50 m (x 400 → 5400 cm), staying inside the 60 m corridor: after walking off the map, convergence depends on floating-point details that differ between macOS / Linux
         func walk(_ l: MagneticLocalizer, prior: Bool = false) {
             var truth = Point2(400, 200)
             for k in 0..<200 {
@@ -585,8 +585,8 @@ final class TrackingProfileTests: XCTestCase {
         XCTAssertEqual(plain.challengerSwaps, 0)
     }
 
-    /// App 冷启动时能解除「只靠地磁不报」的外部先验都会标 externalPriorApplied：
-    /// 蓝牙粗定位（applyPositionPrior）、标签范围（applyTagRanges）、贴近标签 / 货架标识牌（applyRegion）。
+    /// Every external prior that can lift "no report on magnetics alone" at App cold start sets externalPriorApplied:
+    /// BLE coarse fix (applyPositionPrior), tag ranges (applyTagRanges), near a tag / shelf sign (applyRegion).
     func testLiveColdStartPriorsLiftSuppression() {
         func fresh() -> MagneticLocalizer {
             let l = MagneticLocalizer(field: world(), config: .liveColdStart(visualOdometry: false), seed: 5)

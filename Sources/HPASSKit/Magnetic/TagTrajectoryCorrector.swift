@@ -1,26 +1,26 @@
 import Foundation
 
-/// 标签锚定的轨迹修正（我们自己的融合算法核心）：场地里成千上万个标签，位置都在标签位置表里，相当于同样多的免费
-/// 绝对位置锚点。纯磁场方案只能靠磁场回环和众包轨迹互相对齐，我们每走几步就能听到几十个已知位置的标签。
+/// Tag-anchored track correction (core of our own fusion): a venue has thousands of tags whose positions are all in the tag location table, i.e. as many free
+/// absolute anchors. Pure-magnetic approaches can only align tracks through magnetic loop closures and crowdsourced tracks; we hear dozens of tags with known positions every few steps.
 ///
-/// 做法（因子图 / 平滑器，按坐标轴分开解）：
-/// - 未知量：每 knotMs 一个结点的平移修正 Dₖ = (dx, dy)，结点之间线性插值，修正后位置 = 轨迹位置 + D(t)；
-/// - 标签因子：每条强读数（≥ minRssi）要求「修正后的人位置 ≈ 标签所在货架」，σ 随信号变弱变大
-///   （−60 dBm 约 1.5 m，−85 dBm 约 5 m）；货架中心和人站的位置差 1～2 m，两边货架的读数会互相抵消；
-/// - 平滑因子：相邻结点差 σ = smoothCm（ARKit 漂移是慢的；贴错通道这种跳变也能一段段拉回来）；
-/// - 先验：D ≈ 0，σ = priorCm（很弱，只防没读数的地方乱跑）；
-/// - Cauchy 鲁棒权重迭代重加权（IRLS）：表里位置不对的标签、反射读数自动降权。
-/// 每个坐标轴是三对角线性方程，几千个结点也是毫秒级。修正完再贴一次通道（SurveyMapBuilder 里做）。
+/// Method (factor graph / smoother, solved per coordinate axis):
+/// - Unknowns: a translation correction Dₖ = (dx, dy) every knotMs, linearly interpolated between knots; corrected position = track position + D(t);
+/// - Tag factors: each strong reading (≥ minRssi) asks "corrected position ≈ the shelf the tag is on", with σ growing as the signal weakens
+///   (about 1.5 m at −60 dBm, about 5 m at −85 dBm); the shelf centre is 1–2 m from where the person stands, and readings from shelves on both sides cancel out;
+/// - Smoothness factors: difference between neighbouring knots σ = smoothCm (ARKit drift is slow; jumps such as snapping to the wrong aisle are pulled back piece by piece);
+/// - Prior: D ≈ 0, σ = priorCm (very weak; only keeps unobserved stretches from wandering);
+/// - Cauchy robust weights with iteratively reweighted least squares (IRLS): tags with wrong table positions and reflected readings are down-weighted automatically.
+/// Each axis is a tridiagonal linear system, milliseconds even for thousands of knots. Aisle snapping is applied again after correction (in SurveyMapBuilder).
 public final class TagTrajectoryCorrector {
     public struct Stats: Codable {
         public var readings: Int
-        /// 用上的货架标签观测
+        /// Shelf label observations used
         public var signs: Int?
         public var knots: Int
-        /// 修正前 / 后：强读数「人 − 标签」距离中位数（m）
+        /// Before / after correction: median "person − tag" distance over strong readings (m)
         public var beforeMedianM: Double
         public var afterMedianM: Double
-        /// 最大修正量（m）
+        /// Largest correction (m)
         public var maxShiftM: Double
     }
 
@@ -37,17 +37,17 @@ public final class TagTrajectoryCorrector {
 
     func sigma(_ rssi: Double) -> Double { min(max(150 + (-60 - rssi) * 14, 150), 500) }
 
-    /// 货架标签观测：时刻 + 「人应该在的区域」（给一个点，返回区域里离它最近的点，见 ShelfSigns.nearestValid）
+    /// Shelf label observation: time + "region where the person should be" (given a point, returns the closest point in the region; see ShelfSigns.nearestValid)
     public struct SignObservation {
         public var tMs: Int64
         public var region: (Point2) -> Point2
         public init(tMs: Int64, region: @escaping (Point2) -> Point2) { self.tMs = tMs; self.region = region }
     }
-    /// 标签观测的 σ（cm）：区域本身已经包含了站位的不确定，所以很紧
+    /// σ (cm) of label observations: the region already includes stance uncertainty, so it is tight
     public var signSigmaCm = 60.0
 
-    /// 返回修正函数（时间 → 平移量）和统计；强读数太少返回 nil（不修正）。
-    /// signs：货架标签（摄像头读到的），比蓝牙标签确定得多，一条顶几十条蓝牙读数。
+    /// Returns the correction function (time → translation) and statistics; nil (no correction) with too few strong readings.
+    /// signs: shelf labels (read by the camera), far more certain than Bluetooth tags; one is worth dozens of Bluetooth readings.
     public func solve(track: [(tMs: Int64, p: Point2)], ble: [BLESample],
                       signs: [SignObservation] = []) -> (correction: (Int64) -> Point2, stats: Stats)? {
         guard track.count >= 2, let t0 = track.first?.tMs, let t1 = track.last?.tMs, t1 > t0 else { return nil }
@@ -62,9 +62,9 @@ public final class TagTrajectoryCorrector {
             return Point2(a.x + (b.x - a.x) * f, a.y + (b.y - a.y) * f)
         }
         let K = Int((t1 - t0) / knotMs) + 2
-        // 观测：结点下标 k、插值权重 w（属于 k 的部分）、轨迹位置、标签位置、σ
+        // Observation: knot index k, interpolation weight w (share belonging to k), track position, tag position, σ
         var obs: [(k: Int, w: Double, p: Point2, g: Point2, s: Double)] = []
-        var regions: [Int: (Point2) -> Point2] = [:]          // 标签观测：每轮按修正后的位置重新取区域里最近的点
+        var regions: [Int: (Point2) -> Point2] = [:]          // label observations: each round takes the closest point in the region to the corrected position
         for b in ble where b.rssi >= minRssi {
             guard let g = tagPositions[b.id], let p = posAt(b.tMs) else { continue }
             let u = Double(b.tMs - t0) / Double(knotMs)
@@ -90,7 +90,7 @@ public final class TagTrajectoryCorrector {
                 obs[i].g = f(q)
             }
             for axis in 0..<2 {
-                // 三对角：a 下、b 主、c 上
+                // Tridiagonal: a lower, b main, c upper
                 var a = [Double](repeating: 0, count: K), bdiag = a, c = a, r = a
                 for k in 0..<K { bdiag[k] += 1 / (priorCm * priorCm) }
                 let ws = 1 / (smoothCm * smoothCm)
@@ -105,7 +105,7 @@ public final class TagTrajectoryCorrector {
                 }
                 D[axis] = Self.thomas(a, bdiag, c, r)
             }
-            // 鲁棒权重（Cauchy，按 2D 距离）
+            // Robust weights (Cauchy, by 2D distance)
             for (i, o) in obs.enumerated() {
                 let dx = o.p.x + o.w * D[0][o.k] + (1 - o.w) * D[0][o.k + 1] - o.g.x
                 let dy = o.p.y + o.w * D[1][o.k] + (1 - o.w) * D[1][o.k + 1] - o.g.y
@@ -131,7 +131,7 @@ public final class TagTrajectoryCorrector {
                           afterMedianM: (after / 10).rounded() / 10, maxShiftM: (maxShift / 10).rounded() / 10))
     }
 
-    /// 三对角方程（Thomas 算法）：a 下对角（a[0] 不用）、b 主对角、c 上对角（c[n-1] 不用）
+    /// Tridiagonal system (Thomas algorithm): a lower diagonal (a[0] unused), b main diagonal, c upper diagonal (c[n-1] unused)
     static func thomas(_ a: [Double], _ b: [Double], _ c: [Double], _ d: [Double]) -> [Double] {
         let n = b.count
         var cp = [Double](repeating: 0, count: n), dp = cp

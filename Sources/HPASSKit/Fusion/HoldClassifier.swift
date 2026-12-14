@@ -1,43 +1,43 @@
 import Foundation
 
-/// 手机是怎么拿的（界面显示用）。真正驱动流水线的是 `CarryMode`；这里是它到界面文案的映射。
+/// How the phone is held (for display). The pipeline is driven by `CarryMode`; this maps it to UI text.
 public enum HoldPosture: String {
     case unknown
-    /// 平端着看屏幕（屏幕接近水平朝上）
+    /// Held flat, looking at the screen (screen near horizontal, facing up)
     case flat
-    /// 斜着看屏幕（常见的走路看手机姿势）
+    /// Tilted, looking at the screen (the usual walk-and-read pose)
     case reading
-    /// 竖直拿着，摄像头朝前（AR 姿势）
+    /// Held upright, camera facing forward (AR pose)
     case upright
-    /// 手臂摆动
+    /// Arm swinging
     case swinging
-    /// 贴耳通话
+    /// At the ear (calling)
     case calling
-    /// 裤兜
+    /// Trouser pocket
     case pocket
-    /// 包里
+    /// In a bag
     case bag
-    /// 反扣、倒置等
+    /// Face down, upside down, etc.
     case other
 
     public var title: String {
         switch self {
-        case .unknown: return "未知"
-        case .flat: return "平端"
-        case .reading: return "斜拿看屏"
-        case .upright: return "竖直拿着"
-        case .swinging: return "摆臂"
-        case .calling: return "贴耳通话"
-        case .pocket: return "口袋"
-        case .bag: return "包里"
-        case .other: return "反扣 / 口袋"
+        case .unknown: return L("hold.unknown", "Unknown")
+        case .flat: return L("hold.flat", "Flat")
+        case .reading: return L("hold.reading", "Reading")
+        case .upright: return L("hold.upright", "Upright")
+        case .swinging: return L("hold.swinging", "Swinging")
+        case .calling: return L("hold.calling", "At ear")
+        case .pocket: return L("hold.pocket", "Pocket")
+        case .bag: return L("hold.bag", "Bag")
+        case .other: return L("hold.other", "Face down / pocket")
         }
     }
 
-    /// 视觉里程计（摄像头朝前）能不能正常工作。
+    /// Whether visual odometry (camera facing forward) can work.
     public var suitsCamera: Bool { self == .upright || self == .reading }
 
-    /// 携带模式 → 持握姿态。still / unknown 时按屏幕倾角分（原有行为：< 25° 平端、< 70° 斜拿、≤ 115° 竖直、否则反扣）。
+    /// Carry mode → hold posture. When still / unknown, classify by screen tilt (original behaviour: < 25° flat, < 70° reading, ≤ 115° upright, otherwise face down).
     public init(carry: CarryMode, tiltDeg: Double) {
         switch carry {
         case .texting: self = tiltDeg < 25 ? .flat : .reading
@@ -55,10 +55,10 @@ public enum HoldPosture: String {
     }
 }
 
-/// 持握姿态分类（界面用）：现在是 `CarryModeClassifier` 的映射壳，公开接口（`process` / `reset` / `tiltDeg`）不变。
-/// 静止时沿用按倾角分的老规则；走动时按携带模式映射。切换带分类器的 1.5 s 滞回。
+/// Hold-posture classifier (for the UI): now a mapping shell over `CarryModeClassifier`; the public API (`process` / `reset` / `tiltDeg`) is unchanged.
+/// When still, keep the old tilt rule; when walking, map from the carry mode. Switching uses the classifier's 1.5 s hysteresis.
 public final class HoldClassifier {
-    /// 底下的携带模式分类器（App 可以直接读 `mode` / `features`，或设 `proximityNear`）。
+    /// The underlying carry-mode classifier (the app can read `mode` / `features` directly, or set `proximityNear`).
     public let classifier: CarryModeClassifier
     private var current: HoldPosture = .unknown
 
@@ -72,14 +72,14 @@ public final class HoldClassifier {
         tiltDeg = 0
     }
 
-    /// 屏幕法线与竖直方向的夹角（度）。0 = 平放朝上，90 = 竖直，180 = 反扣。
+    /// Angle between the screen normal and vertical (degrees). 0 = flat facing up, 90 = vertical, 180 = face down.
     public private(set) var tiltDeg: Double = 0
 
-    /// 当前携带模式（含 still / unknown）。
+    /// Current carry mode (including still / unknown).
     public var carryMode: CarryMode { classifier.mode }
-    /// 最近一次的携带姿态（站着不动时沿用）。
+    /// The most recent carry posture (kept while standing still).
     public var activeCarryMode: CarryMode { classifier.activeMode }
-    /// App 侧可选的近距离传感器（贴耳 / 口袋时 true），用来把通话和竖持分开。
+    /// Optional proximity sensor from the app (true at the ear / in a pocket), used to separate calling from upright.
     public var proximityNear: Bool? {
         get { classifier.proximityNear }
         set { classifier.proximityNear = newValue }

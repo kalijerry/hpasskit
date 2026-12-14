@@ -1,23 +1,23 @@
 import Foundation
 
-/// 可走栅格上的 A*：通道图缺失（房间扫描）或不连通时的兜底。
+/// A* on the walkable grid: fallback when the aisle graph is missing (room scans) or disconnected.
 ///
-/// 8 邻域，不允许斜着擦过不可走格的角；找到的格子路径再做“拉直”
-/// （从当前点尽量远地直连到看得见的下一点），最后得到很少的折点。
+/// 8-neighbourhood, no diagonal moves clipping the corner of a non-walkable cell; the cell path is then "straightened"
+/// (connect directly from the current point to the farthest visible next point), giving very few vertices.
 ///
-/// 离墙 / 家具的余量（2026-12-09，实测路线贴着墙角、门框和家具边走）：先算每格到最近不可走格的距离，
-/// A* 每一步的代价按离障碍物多近加罚（`desiredClearanceCm` 以内越近罚越多），路线自然走通道、门洞的中间；
-/// 拉直时也不许比 A* 原路更贴近障碍物，不然一拉直又贴回墙角。
+/// Clearance from walls / furniture (2026-12-09: measured routes hugged wall corners, door frames and furniture edges): first compute each cell's distance to the nearest non-walkable cell,
+/// then penalize each A* step by how close it is to obstacles (closer within `desiredClearanceCm` costs more), so routes naturally run down the middle of corridors and doorways;
+/// straightening may not get closer to obstacles than the A* path either, or it would hug the corners again.
 public struct GridRouter {
     public let walkable: WalkableMap
-    /// 起点 / 终点不在可走格上时，最多向外找多远（cm）
+    /// How far (cm) to search outwards when the start / end is not on a walkable cell
     public var snapRadiusCm: Double = 400
-    /// 希望离墙 / 家具至少这么远（cm）。比这近的格子走起来更贵；0 = 关掉余量，纯最短路
+    /// Desired minimum distance from walls / furniture (cm). Closer cells cost more; 0 = no clearance, plain shortest path
     public var desiredClearanceCm: Double = 90
-    /// 贴着障碍物走一格的额外代价（相对格长）。2 = 贴墙走一格算三格
+    /// Extra cost of a cell right next to an obstacle (relative to cell length). 2 = one cell along a wall counts as three
     public var clearanceWeight: Double = 2
 
-    /// 每格到最近不可走格（或地图边）的距离（cm）；不可走格为 0
+    /// Distance (cm) from each cell to the nearest non-walkable cell (or map edge); 0 for non-walkable cells
     let clearance: [Float]
 
     public init(walkable: WalkableMap) {
@@ -25,14 +25,14 @@ public struct GridRouter {
         clearance = Self.distanceField(walkable)
     }
 
-    /// 两遍倒角距离变换（正交 1、对角 √2，单位格），再乘格长。
+    /// Two-pass chamfer distance transform (orthogonal 1, diagonal √2, in cells), then times cell size.
     static func distanceField(_ w: WalkableMap) -> [Float] {
         let cols = w.cols, rows = w.rows
         let inf = Float.greatestFiniteMagnitude / 4
         var d = [Float](repeating: inf, count: cols * rows)
         for k in 0..<(cols * rows) where !w.isWalkable(index: k) { d[k] = 0 }
         let diag = Float(2.0.squareRoot())
-        // 地图边当障碍物：边上的格子离边 0.5 格
+        // The map edge counts as an obstacle: edge cells are 0.5 cell from it
         func at(_ i: Int, _ j: Int) -> Float { (i < 0 || j < 0 || i >= cols || j >= rows) ? -0.5 : d[j * cols + i] }
         for j in 0..<rows {
             for i in 0..<cols {
@@ -52,7 +52,7 @@ public struct GridRouter {
         return d.map { $0 * cell }
     }
 
-    /// 点所在格离障碍物的距离（cm）；地图外为 0
+    /// Distance (cm) from the cell containing the point to obstacles; 0 outside the map
     func clearance(at p: Point2) -> Double {
         let cell = walkable.cellCm
         let i = Int((p.x / cell).rounded(.down)), j = Int((p.y / cell).rounded(.down))
@@ -60,7 +60,7 @@ public struct GridRouter {
         return Double(clearance[j * walkable.cols + i])
     }
 
-    /// 线段上（每半格采样）离障碍物最近的距离（cm）
+    /// Closest distance (cm) to obstacles along a segment (sampled every half cell)
     func minClearance(from a: Point2, to b: Point2) -> Double {
         let n = max(Int(a.distance(to: b) / (walkable.cellCm * 0.5)), 1)
         var m = Double.infinity
@@ -71,15 +71,15 @@ public struct GridRouter {
         return m
     }
 
-    /// 走进离障碍物 c（cm）的格子，每 cm 的代价倍数
+    /// Cost multiplier per cm for entering a cell c (cm) from obstacles
     private func stepFactor(_ c: Float) -> Double {
         guard desiredClearanceCm > 0, clearanceWeight > 0 else { return 1 }
         let short = max(0, desiredClearanceCm - Double(c)) / desiredClearanceCm
         return 1 + clearanceWeight * short * short
     }
 
-    /// 拉直 a → b 时最低要留的余量：不比原路贴近（原路本身就窄的地方，比如门洞，按原路），也不要求超过期望余量。
-    /// 留半格容差：采样点落在格子边上会差一格。
+    /// Minimum clearance to keep when straightening a → b: no closer than the original path (where the path itself is narrow, e.g. doorways, follow it), and never more than the desired clearance.
+    /// Half a cell of tolerance: sample points on cell edges can be off by one cell.
     private func shortcutOK(_ a: Point2, _ b: Point2, needCm: Double) -> Bool {
         guard isSegmentClear(from: a, to: b) else { return false }
         guard desiredClearanceCm > 0 else { return true }
@@ -88,18 +88,18 @@ public struct GridRouter {
 
     private struct Entry { var f: Double; var g: Double; var k: Int }
 
-    /// IMDF 的相邻单元可以都标成可走，仍然只能通过连接这两个单元的门。
+    /// Adjacent IMDF units may both be marked walkable yet only be passable through the door connecting them.
     func isSegmentClear(from a: Point2, to b: Point2) -> Bool {
         walkable.isRouteSegmentClear(from: a, to: b)
             && !(walkable.rooms?.routeCrossesWithoutDoor(from: a, to: b) ?? false)
     }
 
-    /// 返回拉直后的折线（起点、终点都已吸附到可走格）；不可达返回 nil。
+    /// Returns the straightened polyline (start and end snapped to walkable cells); nil when unreachable.
     public func path(from a: Point2, to b: Point2) -> [Point2]? {
         guard a.x.isFinite, a.y.isFinite, b.x.isFinite, b.y.isFinite else { return nil }
         guard let s = walkable.nearestWalkable(to: a, radiusCm: snapRadiusCm),
               let g = walkable.nearestWalkable(to: b, radiusCm: snapRadiusCm) else { return nil }
-        // 直达（且不比两端更贴近障碍物）就是最好的路；开放区域无需分配整张图的 A* 工作数组。
+        // A direct line (no closer to obstacles than the two ends) is the best path; open areas need no A* work arrays for the whole map.
         if shortcutOK(s, g, needCm: min(clearance(at: s), clearance(at: g))) { return [s, g] }
         let cols = walkable.cols, rows = walkable.rows, cell = walkable.cellCm
         func idx(_ p: Point2) -> Int {
@@ -147,7 +147,7 @@ public struct GridRouter {
             }
         }
         guard found else { return nil }
-        // 保留首尾格心。吸附点若偏在格子一角，到相邻格心的线段可能和 A* 验过的中心线不同。
+        // Keep the first and last cell centres. If a snapped point sits in a cell corner, the segment to the next cell centre may differ from the centre line A* checked.
         var pts = [g]
         var k = gk
         while k != sk {
@@ -158,7 +158,7 @@ public struct GridRouter {
         pts.append(s)
         pts.reverse()
 
-        // 拉直：从当前点尽量远地直连，但这一段不能比 A* 原路（i…j 之间）更贴近障碍物
+        // Straighten: connect as far as possible from the current point, but this piece may not get closer to obstacles than the A* path (between i…j)
         let clr = pts.map { clearance(at: $0) }
         var out: [Point2] = [pts[0]]
         var i = 0

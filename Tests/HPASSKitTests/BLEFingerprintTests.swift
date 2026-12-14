@@ -3,8 +3,8 @@ import XCTest
 @testable import HPASSKit
 
 final class BLEFingerprintTests: XCTestCase {
-    /// 沿一条 30 m 的直线走，两边每 2 m 一个标签，信号随距离衰减：
-    /// 学出来的标签位置在路线附近，用某处听到的信号估位置误差在几米内。
+    /// Walk a 30 m straight line with a tag every 2 m on both sides and signal falling with distance:
+    /// learned tag positions end up near the route, and positions estimated from signals heard somewhere are within a few metres.
     func testTagPositionsAndEstimate() {
         var tags: [(String, Point2)] = []
         for k in 0..<15 { tags.append(("T\(k)", Point2(100 + Double(k) * 200, 400 + (k % 2 == 0 ? 150 : -150)))) }
@@ -18,11 +18,11 @@ final class BLEFingerprintTests: XCTestCase {
             for (id, tp) in tags where rssi(p, tp) > -90 && i % 3 == 0 { samples.append(BLESample(tMs: t, id: id, rssi: rssi(p, tp))) }
         }
         let b = BLEFingerprintBuilder(widthCm: 3500, heightCm: 1000)
-        b.maxSpreadCm = .infinity    // 这里的衰减模型很平缓（30 m 外还很响），不测「移动设备」过滤（见 Phase2Tests）
+        b.maxSpreadCm = .infinity    // this decay model is very flat (still loud 30 m away); the "moving device" filter is not tested here (see Phase2Tests)
         XCTAssertGreaterThan(b.add(samples: samples, track: track), 100)
         let m = b.build()
         XCTAssertEqual(m.tags.count, 15)
-        // 标签位置被拉到走过的路线上（y = 400），x 大致对
+        // Tag positions are pulled onto the walked route (y = 400), x roughly right
         XCTAssertEqual(m.tags["T7"]!.x, 1500, accuracy: 150)
         let here = Point2(1600, 400)
         var obs: [String: Double] = [:]
@@ -43,7 +43,7 @@ final class BLEFingerprintTests: XCTestCase {
         XCTAssertLessThan(e.position.distance(to: Point2(4000, 500)), 800)
     }
 
-    /// 冷启动收敛门：默认关；打开后只在冷启动、还没用过外部位置先验时起作用。
+    /// Cold-start convergence gate: off by default; when on, it only acts during cold start before any external position prior is used.
     func testColdStartGateTurnsOffOnceARadioPriorIsApplied() {
         var d = MagneticConfig()
         XCTAssertFalse(d.coldStartGateEnabled)
@@ -59,7 +59,7 @@ final class BLEFingerprintTests: XCTestCase {
         let f = MagneticFieldMap(widthCm: 6000, heightCm: 1000, cellCm: 50, cells: cells, sigmas: sig)
         let walk = WalkableMap(crosses: [cross], widthCm: 6000, heightCm: 1000)
 
-        // ShadowLocalizer 默认不开（原有行为，自动起点 / 自采场景不变）
+        // ShadowLocalizer is off by default (original behaviour; auto start / self-survey unchanged)
         let plain = ShadowLocalizer(field: f, walkable: walk, useRawMag: true)
         XCTAssertFalse(plain.localizer.config.coldStartGateEnabled)
         XCTAssertFalse(plain.localizer.coldStartGateActive)
@@ -71,10 +71,10 @@ final class BLEFingerprintTests: XCTestCase {
         gated.localizer.applyPositionPrior(Point2(4000, 500), sigmaCm: 300, weight: 1)
         XCTAssertTrue(gated.localizer.externalPriorApplied)
         XCTAssertFalse(gated.localizer.coldStartGateActive)
-        // reset 之后重新算
+        // Recomputed after reset
         gated.localizer.reset(start: nil, headingUnknown: true)
         XCTAssertTrue(gated.localizer.coldStartGateActive)
-        // 已知起点从不起作用
+        // A known start never uses it
         gated.localizer.reset(start: Point2(1000, 500), spreadCm: 50)
         XCTAssertFalse(gated.localizer.coldStartGateActive)
     }

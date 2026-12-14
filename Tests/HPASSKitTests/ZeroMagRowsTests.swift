@@ -1,13 +1,13 @@
 import XCTest
 @testable import HPASSKit
 
-/// 实时定位的参考系不含磁力计、还没有本机硬铁偏置时，App 在 live imu.csv 写 mx..mz = 0,0,0（mag_acc = -1）。
-/// 地图自愈（cloud_build --live → LiveRunLoader → SurveyMapBuilder）按「原始 − 校准」的中位数估偏置，
-/// 这些行不能参与，否则估出来的是设备系平均磁场（评审）。
+/// When the live reference frame has no magnetometer and there is no device hard-iron bias yet, the App writes mx..mz = 0,0,0 (mag_acc = -1) in live imu.csv.
+/// Map self-healing (cloud_build --live → LiveRunLoader → SurveyMapBuilder) estimates the bias as the median of raw − calibrated,
+/// so these rows must not take part, or the estimate becomes the mean field in the device frame (review).
 final class ZeroMagRowsTests: XCTestCase {
     private let bias = (12.0, -30.0, 45.0)
 
-    /// 一半行有校准值（原始 − 偏置），一半行是 0,0,0
+    /// Half the rows have calibrated values (raw − bias), half are 0,0,0
     private func session() -> SurveySession {
         var imu: [IMUSample] = []
         var raw: [(tMs: Int64, v: (Double, Double, Double))] = []
@@ -46,7 +46,7 @@ final class ZeroMagRowsTests: XCTestCase {
             XCTAssertEqual(b.0, bias.0, accuracy: 0.5)
             XCTAssertEqual(b.2, bias.2, accuracy: 0.5)
         }
-        // 全是 0 行：一个偏置都不该估出来
+        // All rows zero: no bias should be estimated
         let z = RawBiasTracker()
         for (x, r) in zip(s.imu, s.raw) where x.mx == 0 { z.add(tMs: x.tMs, raw: r.v, calibrated: (0, 0, 0)) }
         XCTAssertNil(z.bias)

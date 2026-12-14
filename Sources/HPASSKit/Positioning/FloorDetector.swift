@@ -1,68 +1,68 @@
 import Foundation
 
-/// 垂直移动方式。
+/// Mode of vertical movement.
 public enum VerticalMode: String, Codable {
-    case elevator      // 电梯：垂直速度快（≥ 0.6 m/s），几乎没有步
-    case escalator     // 扶梯 / 坡道站立：垂直速度慢，几乎没有步
-    case stairs        // 楼梯（或在扶梯上走）：有持续步频
+    case elevator      // elevator: fast vertical speed (≥ 0.6 m/s), almost no steps
+    case escalator     // escalator / standing on a ramp: slow vertical speed, almost no steps
+    case stairs        // stairs (or walking on an escalator): sustained step rate
 }
 
-/// 一次完成的楼层切换。
+/// A completed floor change.
 public struct FloorChange: Equatable {
     public let startMs: Int64
     public let endMs: Int64
-    /// 楼层差，上楼为正。
+    /// Floor difference, positive going up.
     public let deltaFloors: Int
-    /// 气压换算的高度差（m），上为正。
+    /// Height difference from pressure (m), positive up.
     public let deltaMeters: Double
     public let mode: VerticalMode
-    /// 移动段内的最大垂直速度（m/s，绝对值，按 `speedWindowS` 窗口算）。
+    /// Maximum vertical speed within the movement (m/s, absolute, over the `speedWindowS` window).
     public let peakSpeed: Double
-    /// 垂直速度超过阈值那段时间内的步频（步/秒）。
+    /// Step rate (steps/s) while the vertical speed was above the threshold.
     public let stepRate: Double
 }
 
-/// 气压计楼层检测：只看**相对**高度变化，不依赖绝对气压（天气一小时能变 1 hPa ≈ 8 m）。
+/// Barometric floor detection: only **relative** height change, independent of absolute pressure (weather can change 1 hPa ≈ 8 m in an hour).
 ///
-/// 做法：
-/// 1. 气压（或 CMAltimeter 的相对高度）→ 高度，指数低通；
-/// 2. 用最近 `speedWindowS` 秒的高度差算垂直速度，|速度| 持续超过 `movingSpeed` 一段时间 → 进入「垂直移动中」；
-/// 3. 速度回落并稳定 `settleS` 秒 → 移动段结束，高度差按层高量化成楼层差（不足一层但超过 `minChangeM` 记 ±1）；
-/// 4. 按平均垂直速度和段内步频分类电梯 / 扶梯 / 楼梯。分类结果可以把粒子吸附到对应类型的连接体上。
+/// Method:
+/// 1. pressure (or CMAltimeter relative altitude) → height, exponential low-pass;
+/// 2. vertical speed from the height difference over the last `speedWindowS` seconds; |speed| above `movingSpeed` for a while → "moving vertically";
+/// 3. speed falls back and stays settled for `settleS` seconds → movement ends; the height difference is quantized to floors by floor height (less than a floor but above `minChangeM` counts as ±1);
+/// 4. classify elevator / escalator / stairs by mean vertical speed and step rate. The class can snap particles to connectors of that type.
 ///
-/// 每个移动段单独算高度差，所以静止时的天气漂移不会累积成楼层变化。
-/// 不是线程安全的，和其他传感器回调放在同一个串行队列上调用。
+/// Each movement computes its own height difference, so weather drift while stationary does not accumulate into floor changes.
+/// Not thread-safe; call it on the same serial queue as other sensor callbacks.
 public final class FloorDetector {
     public struct Config {
-        /// 典型层高（m）。商场 4.5～6，写字楼 3.5～4，车库 3～3.5。
+        /// Typical floor height (m). Malls 4.5–6, offices 3.5–4, car parks 3–3.5.
         public var floorHeightM: Double = 4.5
-        /// 小于它的高度差不算换层（夹层、坡道起伏、开门造成的气压跳动）。
+        /// Height differences below this are not a floor change (mezzanines, ramps, pressure jumps from opening doors).
         public var minChangeM: Double = 2.5
-        /// 低通时间常数（s）。
+        /// Low-pass time constant (s).
         public var smoothingTauS: Double = 1.0
-        /// 算垂直速度用的窗口（s）。
+        /// Window for vertical speed (s).
         public var speedWindowS: Double = 3.0
-        /// 超过它算「在上下」（m/s）。楼梯约 0.15～0.3，扶梯约 0.2～0.3，电梯 ≥ 1。
+        /// Above this counts as "going up or down" (m/s). Stairs about 0.15–0.3, escalators about 0.2–0.3, elevators ≥ 1.
         public var movingSpeed: Double = 0.1
-        /// 超过阈值要持续多久才算开始（s）。
+        /// How long above the threshold before it counts as started (s).
         public var startHoldS: Double = 1.5
-        /// 回落后要稳定多久才算结束（s）。
+        /// How long settled after falling back before it counts as ended (s).
         public var settleS: Double = 3.0
-        /// 最大垂直速度超过它且没有步 → 电梯。
+        /// Maximum vertical speed above this with no steps → elevator.
         public var elevatorSpeed: Double = 0.6
-        /// 步频超过它 → 楼梯（步/秒）。
+        /// Step rate above this → stairs (steps/s).
         public var stairsStepRate: Double = 0.8
         public init() {}
     }
 
     public let config: Config
-    /// 当前楼层（相对起始楼层，或调用方设定的绝对楼层）。
+    /// Current floor (relative to the starting floor, or an absolute floor set by the caller).
     public private(set) var floor: Int
-    /// 当前低通后的相对高度（m）。
+    /// Current low-passed relative height (m).
     public private(set) var altitudeM: Double = 0
-    /// 是否正在上下楼。
+    /// Whether going up or down right now.
     public private(set) var isMovingVertically = false
-    /// 历次切换，按时间顺序。
+    /// All changes so far, in time order.
     public private(set) var changes: [FloorChange] = []
 
     private var referenceHPa: Double?
@@ -83,10 +83,10 @@ public final class FloorDetector {
         self.config = config
     }
 
-    /// 用户或其他来源（Wi-Fi、地图、视觉）确认了楼层：直接改，不影响正在进行的检测。
+    /// The user or another source (Wi-Fi, map, vision) confirmed the floor: set it directly without affecting detection in progress.
     public func setFloor(_ f: Int) { floor = f }
 
-    /// 气压读数（hPa）。第一条读数作为参考，之后换算成相对高度（国际标准大气公式）。
+    /// Pressure reading (hPa). The first reading is the reference; later ones are converted to relative height (International Standard Atmosphere formula).
     @discardableResult
     public func addPressure(tMs: Int64, hPa: Double) -> FloorChange? {
         guard hPa > 100, hPa < 1200 else { return nil }
@@ -95,7 +95,7 @@ public final class FloorDetector {
         return addRelativeAltitude(tMs: tMs, meters: h)
     }
 
-    /// 相对高度（m，向上为正），例如 CMAltimeter 的 relativeAltitude。
+    /// Relative height (m, positive up), e.g. CMAltimeter's relativeAltitude.
     @discardableResult
     public func addRelativeAltitude(tMs: Int64, meters: Double) -> FloorChange? {
         guard meters.isFinite else { return nil }
@@ -119,7 +119,7 @@ public final class FloorDetector {
             if abs(speed) > config.movingSpeed {
                 if aboveSinceMs == nil {
                     aboveSinceMs = tMs
-                    // 移动段从「超过阈值的窗口起点」算，起点高度取窗口最早的值，不漏掉开头那一段
+                    // The movement starts at "the start of the window that exceeded the threshold" with the earliest height in the window, so the beginning is not lost
                     segStartMs = history.first?.t ?? tMs
                     segStartAlt = history.first?.h ?? altitudeM
                 }
@@ -151,7 +151,7 @@ public final class FloorDetector {
         return nil
     }
 
-    /// 计步器的每一步（用于区分楼梯和电梯 / 扶梯）。
+    /// Each pedometer step (to tell stairs from elevators / escalators).
     public func addStep(tMs: Int64) {
         stepTimes.append(tMs)
     }
@@ -176,7 +176,7 @@ public final class FloorDetector {
         let peak = peakSpeed
         peakSpeed = 0
         let delta = altitudeM - segStartAlt
-        // 步频只在「垂直速度超过阈值」的那段时间里算，不把走进 / 走出电梯的几步算进去
+        // Step rate is computed only while vertical speed is above the threshold, so steps walking into / out of an elevator do not count
         let coreDur = max(Double(coreEndMs - coreStartMs) / 1000, 1)
         let steps = stepTimes.filter { $0 >= coreStartMs && $0 <= coreEndMs }.count
         pruneSteps(before: endMs)

@@ -1,23 +1,23 @@
 import Foundation
 
-/// 多段扫描合成一张地图（确定性：同样的注册表和段数据，产出同样的 map.json）。
+/// Composes several scan segments into one map (deterministic: the same registry and segment data give the same map.json).
 ///
-/// 规则：
-/// 1. 按时间顺序处理启用的段；每段的元素用 `toMap` 变换到地图坐标（墙门窗按中心 + 旋转、家具先转中心再换回左上角、
-///    多边形逐点）。
-/// 2. `replace` 段先删掉自己足迹（本段单元外扩 30 cm）里的旧东西：墙按足迹裁掉里面那截，门窗 / 家具 / 其他元素按中心，
-///    单元按质心；被替换的单元编号、类别、名字由新单元继承。足迹外的旧墙，凡是和本段某面新墙平行（≤ 5°）、
-///    垂直距离 ≤ 60 cm 的，新墙沿线范围（两头各加 30 cm）里那截也裁掉（旧墙偏得多正是重扫的原因，不能留下两道平行墙）。
-///    新墙和剩下的旧墙接上时以新墙为准（旧墙两端都离新墙的线 ≤ 25 cm 才接，接成新墙的线；否则各留各的）。
-/// 3. 去重（只和更早的段比，同一段内部不动）：墙 = 平行 ≤ 5°、垂直距离 ≤ 25 cm、沿线区间重叠或间隙 ≤ 20 cm → 取区间并集；
-///    门窗开口 = 同类、中心距 ≤ 40 cm、夹角 ≤ 20°；家具 = 同类、中心距 ≤ 40 cm、宽深各在 ±30% 内。
-/// 4. 单元：同一房间（质心互含 + 面积比 0.5～2）继承编号；`append` 保留旧多边形，`replace` 用新的；
-///    `append` 时没匹配上、但 ≥ 60% 面积落在已有单元里的新单元当作「站在旧房间里又扫了半个」丢掉（墙仍参与去重）。
-///    全局编号在段第一次合成时分配并记进 `unitIds`，之后稳定；用户的类别 / 名字（`unitLabels`）最后套回去。
-/// 5. 家具编号 `Room-类别-n` 按位置排序后全局重编；画布只增不减；内容伸到留白以外（x 或 y 小于 100 cm）时
-///    整体平移 50 cm 的整数倍（`MapFrameShift`），所有段的 toMap、arAlign、累计偏移一起改。
-/// 6. 根字段沿用第一段的（楼层名、来源、楼层序号、场馆），geoRef / geoAnchor 取第一个带它的段并换算到地图坐标，
-///    arAlign = 注册表里基准 AR 坐标系 → 地图；最后 `RoomMapBuilder.applyUnits` 派生可走区域、连接体和标签。
+/// Rules:
+/// 1. Enabled segments are processed in time order; each segment's elements go to map coordinates via `toMap` (walls, doors and windows by centre + rotation; furniture by converting the centre and back to the top-left corner;
+///    polygons point by point).
+/// 2. A `replace` segment first removes old content inside its footprint (its units grown by 30 cm): walls are cut where they enter the footprint; doors, windows, furniture and other elements go by centre;
+///    units by centroid. New units inherit the id, category and name of the units they replace. Old walls outside the footprint that are parallel (≤ 5°) to a new wall of this segment
+///    and within 60 cm of it are also cut along the new wall's extent (plus 30 cm at each end): an old wall far off is the reason for the rescan, and two parallel walls must not remain.
+///    Where a new wall joins a remaining old wall, the new wall wins (they join only when both ends of the old wall are within 25 cm of the new wall's line, and then take that line; otherwise both stay).
+/// 3. Dedup (only against earlier segments, never within one segment): walls = parallel ≤ 5°, perpendicular distance ≤ 25 cm, extents overlapping or gap ≤ 20 cm → union of extents;
+///    door / window openings = same kind, centres ≤ 40 cm apart, angle ≤ 20°; furniture = same kind, centres ≤ 40 cm apart, width and depth each within ±30%.
+/// 4. Units: the same room (centroids inside each other + area ratio 0.5–2) inherits the id; `append` keeps the old polygon, `replace` uses the new one.
+///    In `append`, an unmatched new unit with ≥ 60% of its area inside existing units is treated as "half a room rescanned from inside an old one" and dropped (its walls still take part in dedup).
+///    Global ids are assigned the first time a segment is composed, stored in `unitIds` and stable afterwards; the user's categories / names (`unitLabels`) are applied last.
+/// 5. Furniture ids `Room-<category>-n` are renumbered globally after sorting by position; the canvas only grows. When content reaches past the margin (x or y below 100 cm)
+///    everything is shifted by a whole multiple of 50 cm (`MapFrameShift`), and every segment's toMap, arAlign and the accumulated offset change with it.
+/// 6. Root fields come from the first segment (floor name, source, floor ordinal, venue); geoRef / geoAnchor come from the first segment that has them, converted to map coordinates;
+///    arAlign = the registry's reference AR frame → map. Finally `RoomMapBuilder.applyUnits` derives walkable areas, openings and labels.
 public enum MapComposer {
     public struct Thresholds {
         public var wallAngleDeg = 5.0
@@ -28,19 +28,19 @@ public enum MapComposer {
         public var furnitureDistCm = 40.0
         public var furnitureSizeTol = 0.3
         public var unitMaxAreaRatio = 2.0
-        /// replace：足迹外扩
+        /// replace: footprint growth
         public var replaceMarginCm = 30.0
-        /// append：没匹配上的新单元有这么多面积落在旧单元里就丢掉
+        /// append: an unmatched new unit with this much of its area inside old units is dropped
         public var ghostUnitShare = 0.6
-        /// replace：足迹外和新墙平行、离新墙这么近的旧墙，新墙沿线范围里那截算同一道墙的旧测量，裁掉
+        /// replace: old walls outside the footprint, parallel to and this close to a new wall, are old measurements of the same wall along the new wall's extent and get cut
         public var replaceParallelCm = 60.0
-        /// 墙被裁掉后剩下的小于这个长度就不要了
+        /// Pieces of a cut wall shorter than this are discarded
         public var minWallCm = 20.0
-        /// 一致性检查：采样点离已有墙这么近才算重合
+        /// Consistency check: a sample point this close to an existing wall counts as overlapping
         public var consistencyMatchCm = 30.0
         public var consistencyAngleDeg = 10.0
         public var sampleStepCm = 20.0
-        /// 合成结果的单元有这么多面积已经在旧图里 → 建议「替换这块」
+        /// This much of the composed result's unit area already in the old map → suggest "replace this area"
         public var replaceSuggestShare = 0.6
         public var marginCm = RoomMapBuilder.marginCm
         public init() {}
@@ -49,15 +49,15 @@ public enum MapComposer {
     public enum ComposeError: Error, CustomStringConvertible {
         case missingScan(String)
         public var description: String {
-            switch self { case .missingScan(let id): return "扫描段 \(id) 的地图数据不见了" }
+            switch self { case .missingScan(let id): return L("composer.missingScan", "Map data of scan segment {0} is missing", id) }
         }
     }
 
     public struct Result {
         public var json: Data
-        /// 更新过的注册表（单元编号、被替换的单元、画布、原点平移）
+        /// Updated registry (unit ids, replaced units, canvas, origin shift)
         public var registry: ScanRegistry
-        /// 这次合成发生了原点平移（地图坐标整体 + 这个量）；App 据此平移旁注、清掉本机按格子存的定位数据
+        /// Origin shift that happened in this composition (map coordinates + this amount); the App uses it to shift annotations and clear per-cell positioning data stored on the device
         public var originShift: Point2?
     }
 
@@ -78,7 +78,7 @@ public enum MapComposer {
         var poly: [Point2]
     }
 
-    // MARK: 合成
+    // MARK: Composition
 
     public static func compose(registry reg0: ScanRegistry, scans: [String: Data],
                                thresholds th: Thresholds = Thresholds()) throws -> Result {
@@ -96,7 +96,7 @@ public enum MapComposer {
             guard let root = roots[rec.id], let ri = reg.scans.firstIndex(where: { $0.id == rec.id }) else { continue }
             let t = rec.transform
 
-            // 1. 单元：分配全局编号
+            // 1. Units: assign global ids
             let priorEmpty = units.isEmpty
             var ids = rec.unitIds
             var thisScan: [UnitW] = []
@@ -113,19 +113,19 @@ public enum MapComposer {
                 if taken.contains(gid!) { gid = ScanRegistry.nextUnitId(used: used.union(taken)) }
                 ids[u.id] = gid!
                 used.insert(gid!); taken.insert(gid!)
-                // 同一个房间：类别、名字继承旧的
+                // Same room: inherit the old category and name
                 var nu = UnitW(id: gid!, category: u.category, name: u.name, poly: poly)
                 if let old = units.first(where: { $0.id == gid! }) { nu.category = old.category; nu.name = old.name ?? u.name }
                 thisScan.append(nu)
             }
             reg.scans[ri].unitIds = ids
 
-            // 2. 本段的元素（派生的标签 / 连接体不要，最后重新生成）
+            // 2. This segment's elements (derived labels / openings are dropped and regenerated at the end)
             let elements = (root["mapElementList"] as? [[String: Any]] ?? [])
                 .filter { !MapGeometry.derivedTypes.contains($0["shapeType"] as? String ?? "") }
                 .map { MapGeometry.transform(element: $0, by: t) }
 
-            // 3. 替换：删掉足迹里的旧东西
+            // 3. Replace: remove old content inside the footprint
             if rec.mode == .replace {
                 var fp = thisScan.map(\.poly)
                 if fp.isEmpty {
@@ -157,7 +157,7 @@ public enum MapComposer {
                     }
                 }
                 items = kept
-                // 足迹外的旧墙：和新墙平行又离得近的那截是同一道墙的旧测量（走廊墙、几个房间共用一长段的墙），裁掉
+                // Old walls outside the footprint: the part parallel to and close to a new wall is an old measurement of the same wall (corridor walls, long walls shared by several rooms); cut it
                 let newWalls = elements.compactMap(MapGeometry.segment).filter { $0.type == "MapWall" }
                 if !newWalls.isEmpty {
                     var out: [Item] = []
@@ -183,20 +183,20 @@ public enum MapComposer {
                 }
             }
 
-            // 4. 单元并入
+            // 4. Merge units
             let prior = units
             for u in thisScan {
-                if units.contains(where: { $0.id == u.id }) { continue }          // append：同一房间保留旧的
+                if units.contains(where: { $0.id == u.id }) { continue }          // append: keep the old one for the same room
                 if rec.mode == .append, !prior.isEmpty,
                    MapGeometry.shareInside(u.poly, prior.map(\.poly)) >= th.ghostUnitShare { continue }
                 units.append(u)
             }
 
-            // 5. 元素并入（去重只和更早的段比）
+            // 5. Merge elements (dedup only against earlier segments)
             for e in elements {
                 if let s = MapGeometry.segment(e) {
                     if s.type == "MapWall" {
-                        // 替换时旧墙在足迹边上被裁出一道缺口（外扩量），新墙要能跨过它接上
+                        // On replace, old walls are cut back at the footprint edge leaving a gap (the growth amount); the new wall must be able to bridge it
                         let gap = th.wallGapCm + (rec.mode == .replace ? th.replaceMarginCm : 0)
                         mergeWall(s, raw: e, order: k, into: &items, th, maxGap: gap, newerWins: rec.mode == .replace)
                     } else {
@@ -221,17 +221,17 @@ public enum MapComposer {
             }
         }
 
-        // 6. 用户的类别 / 名字
+        // 6. User categories / names
         for i in units.indices {
             guard let l = reg.unitLabels[units[i].id] else { continue }
             if let c = l.category, !c.isEmpty { units[i].category = c }
             if let n = l.name { units[i].name = n.isEmpty ? nil : n }
         }
 
-        // 7. 家具编号全局重编（按类别、位置）
+        // 7. Renumber furniture globally (by category, position)
         renumberFurniture(&items)
 
-        // 8. 范围、原点平移、画布
+        // 8. Bounds, origin shift, canvas
         var pts = items.flatMap { MapGeometry.extentPoints($0.raw) } + units.flatMap(\.poly)
         var shiftOut: Point2?
         if let minX = pts.map(\.x).min(), let minY = pts.map(\.y).min() {
@@ -255,7 +255,7 @@ public enum MapComposer {
         let h = MapGeometry.r1(max(oldH, pts.isEmpty ? 0 : maxY + th.marginCm))
         reg.canvasCm = [w, h]
 
-        // 9. 根字段
+        // 9. Root fields
         let recomputed: Set<String> = ["mapElementList", "units", "floorPolygons", "obstaclePolygons", "connectors", "width", "height",
                                        "geoRef", "geoAnchor", "arAlign", "rotatedDeg", "scans", "frameId", "originOffsetCm", "geometryVersion"]
         var root: [String: Any] = [:]
@@ -269,7 +269,7 @@ public enum MapComposer {
         if let o = reg.ordinal { root["ordinal"] = o }
         if root["floorName"] == nil { root["floorName"] = reg.mapId }
         if root["source"] == nil { root["source"] = "roomplan" }
-        // geoRef：先找启用的段
+        // geoRef: look at enabled segments first
         let geoOrder = ordered.filter(\.enabled) + ordered.filter { !$0.enabled }
         for rec in geoOrder {
             guard let r = roots[rec.id], let g = GeoRef(dict: r["geoRef"] as? [String: Any]),
@@ -299,7 +299,7 @@ public enum MapComposer {
         return Result(json: try MapGeometry.data(root), registry: reg, originShift: shiftOut)
     }
 
-    // MARK: 墙
+    // MARK: Walls
 
     static func canMerge(_ base: MapGeometry.Segment, _ s: MapGeometry.Segment, _ th: Thresholds, maxGap: Double) -> MapGeometry.Segment? {
         guard MapGeometry.lineAngleDiffDeg(base.rotationDeg, s.rotationDeg) <= th.wallAngleDeg,
@@ -307,15 +307,15 @@ public enum MapComposer {
         return MapGeometry.unionOnLine(base, s, maxGapCm: maxGap)
     }
 
-    /// 以新墙为准合并：旧墙两端都离新墙的线不超过 `wallOffsetCm`、方向差 ≤ `wallAngleDeg` 才接，接成新墙的线
-    /// （只看中心会把一长段斜一点的旧走廊墙整条转到新线上，远端挪得太多）
+    /// Merge with the new wall winning: join only when both ends of the old wall are within `wallOffsetCm` of the new wall's line and the direction differs by ≤ `wallAngleDeg`; the result takes the new wall's line
+    /// (looking only at centres would rotate a long, slightly skewed old corridor wall onto the new line and move its far end too much)
     static func canMergeNewer(_ new: MapGeometry.Segment, _ old: MapGeometry.Segment, _ th: Thresholds, maxGap: Double) -> MapGeometry.Segment? {
         guard MapGeometry.lineAngleDiffDeg(new.rotationDeg, old.rotationDeg) <= th.wallAngleDeg,
               abs(new.offset(of: old.a)) <= th.wallOffsetCm, abs(new.offset(of: old.b)) <= th.wallOffsetCm else { return nil }
         return MapGeometry.unionOnLine(new, old, maxGapCm: maxGap)
     }
 
-    /// 新墙并进已有的墙。append：旧墙为准（新墙只补长度）；replace（`newerWins`）：新墙为准，接上的旧墙改到新墙的线上
+    /// Merges a new wall into existing walls. append: the old wall wins (the new one only adds length); replace (`newerWins`): the new wall wins and joined old walls move onto its line
     static func mergeWall(_ s: MapGeometry.Segment, raw: [String: Any], order k: Int, into items: inout [Item], _ th: Thresholds,
                           maxGap: Double, newerWins: Bool = false) {
         func isOld(_ i: Int) -> Bool { items[i].kind == .wall && items[i].order < k }
@@ -334,7 +334,7 @@ public enum MapComposer {
             items.append(Item(kind: .wall, raw: raw, order: k, seg: s, rect: nil))
             return
         }
-        // 并集变长以后可能又和别的旧墙接上了
+        // The longer union may now join another old wall
         var changed = true
         while changed {
             changed = false
@@ -350,7 +350,7 @@ public enum MapComposer {
         }
     }
 
-    /// 把墙在区域里的部分裁掉，返回留下的几截
+    /// Cuts the part of a wall inside a region and returns the remaining pieces
     static func clip(_ s: MapGeometry.Segment, inside: (Point2) -> Bool, step: Double, minLen: Double) -> [MapGeometry.Segment] {
         let n = max(Int((s.length / step).rounded(.up)), 1)
         let h = s.length / Double(n)
@@ -392,10 +392,10 @@ public enum MapComposer {
         }
     }
 
-    // MARK: 合并前的核对
+    // MARK: Checks before merging
 
-    /// 新段（按 toMap 放进来）和已有地图的墙体一致性：重合长度、平均 / 最大垂直偏差。
-    /// 合并预览和「视觉重定位后的核对」用：重合太少或偏差大，要用户确认或改手动对齐。
+    /// Wall consistency between a new segment (placed via toMap) and the existing map: overlap length, mean / max perpendicular offset.
+    /// Used by the merge preview and the "check after visual relocalization": too little overlap or a large offset asks the user to confirm or align by hand.
     public static func consistency(new: Data, toMap t: MapARTransform, existing: Data,
                                    thresholds th: Thresholds = Thresholds()) throws -> ScanRegistry.Quality {
         let src = MapGeometry.segments(try MapGeometry.root(new), types: ["MapWall"]).map { $0.transformed(by: t) }
@@ -418,7 +418,7 @@ public enum MapComposer {
                                     maxResidualCm: overlap > 0 ? (mx * 10).rounded() / 10 : nil)
     }
 
-    /// 新段的单元面积有多大比例已经在旧图的单元里（按 toMap 放进来）
+    /// Fraction of the new segment's unit area already inside units of the old map (placed via toMap)
     public static func shareInsideExisting(new: Data, toMap t: MapARTransform, existing: Data) throws -> Double {
         let newPolys = MapGeometry.units(try MapGeometry.root(new)).map { $0.polygon.map(t.toMap) }
         let old = MapGeometry.units(try MapGeometry.root(existing)).map(\.polygon)
@@ -427,7 +427,7 @@ public enum MapComposer {
         return newPolys.reduce(0) { $0 + MapGeometry.area($1) * MapGeometry.shareInside($1, old) } / total
     }
 
-    /// 建议的合成方式：新段大部分落在旧图里 → 替换这块（重扫 / 精细化），否则追加（接着扫）
+    /// Suggested composition mode: most of the new segment inside the old map → replace this area (rescan / refine), otherwise append (continue the scan)
     public static func suggestedMode(new: Data, toMap t: MapARTransform, existing: Data,
                                      thresholds th: Thresholds = Thresholds()) throws -> ScanRegistry.Mode {
         try shareInsideExisting(new: new, toMap: t, existing: existing) >= th.replaceSuggestShare ? .replace : .append

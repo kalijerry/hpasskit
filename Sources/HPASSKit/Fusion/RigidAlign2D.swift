@@ -1,26 +1,26 @@
 import Foundation
 
-/// 两次扫描之间的几何对齐（2D 刚体：旋转 + 平移，尺度由激光雷达保证）。
+/// Geometric alignment between two scans (2D rigid: rotation + translation; scale is guaranteed by LiDAR).
 ///
-/// 用在「认不出已扫区域」（视觉重定位失败、或 iOS 16 没有自定义 ARSession）的扫描段：新段在自己的坐标系里扫完，
-/// 再用墙和门把它对到已有地图上。`RoomMapBuilder` 已经把每段按墙的主方向转正，两段之间的旋转只剩
-/// {0°, 90°, 180°, 270°} 加小残差，所以：
+/// Used for scan segments that "cannot recognize the scanned area" (visual relocalization failed, or iOS 16 without a custom ARSession): the new segment is scanned in its own frame,
+/// then aligned to the existing map with walls and doors. `RoomMapBuilder` has already squared each segment to its dominant wall direction, so the rotation between two segments is only
+/// {0°, 90°, 180°, 270°} plus a small residual, so:
 ///
-/// - `auto`：4 个旋转候选 × 门—门配对给出的平移 → 点到线 ICP 精修（平移 + ≤ 3° 旋转）→ 打分。
-///   打分 = 重合墙长 − 3 × 冲突墙长（一边的墙落进另一边房间内部、附近又没有墙），防止沿走廊错位一个房间；
-///   精修后出发的那对门必须仍然对得上（≤ 40 cm），否则是别处的墙把它吸走了（两个一样大的房间、长走廊）。
-///   要求重合 ≥ 3 m、且有门对上或两组不平行的墙对上；次优解得分 ≥ 最优 85% 时标「有歧义」。没有门或对不上返回 nil，
-///   界面进入手动两点对齐。新一段必须把门口 / 走廊这类已扫过的地方再扫一小段，否则几何对齐无解。
-/// - `twoPoints`：手动两点（只解旋转 + 平移，报告尺度比，偏离 1 超过 5% 多半是点错了）；
-/// - `snapToAxes`：吸附到 90° 整数倍，然后可以再 `refine` 一轮。
+/// - `auto`: 4 rotation candidates × translations from door–door pairs → point-to-line ICP refinement (translation + ≤ 3° rotation) → score.
+///   Score = overlapping wall length − 3 × conflicting wall length (walls of one side inside the other side's rooms with no wall nearby), preventing a one-room shift along a corridor;
+///   after refinement the starting door pair must still match (≤ 40 cm), otherwise walls elsewhere pulled it away (two equally sized rooms, long corridors).
+///   Needs ≥ 3 m overlap and either a matching door or two non-parallel wall groups; flagged "ambiguous" when the runner-up scores ≥ 85% of the best. Returns nil without doors or matches,
+///   and the UI switches to manual two-point alignment. A new segment must rescan a short piece of an already scanned place such as a doorway / corridor, otherwise geometric alignment has no solution.
+/// - `twoPoints`: manual two points (solves rotation + translation only and reports the scale ratio; more than 5% off 1 usually means a wrong point);
+/// - `snapToAxes`: snap to a multiple of 90°, optionally followed by another `refine`.
 ///
-/// 变换用 `MapARTransform` 表示：「AR 一侧」= 新段坐标，「地图一侧」= 目标地图坐标。
+/// Transforms use `MapARTransform`: "AR side" = new segment coordinates, "map side" = target map coordinates.
 public enum RigidAlign2D {
     public struct Features {
         public var walls: [MapGeometry.Segment]
-        /// 门和开口（中心 + 方向 + 宽度）
+        /// Doors and openings (centre + direction + width)
         public var doors: [MapGeometry.Segment]
-        /// 单元多边形（判断冲突用）
+        /// Unit polygons (for conflict detection)
         public var units: [[Point2]]
 
         public init(walls: [MapGeometry.Segment], doors: [MapGeometry.Segment], units: [[Point2]] = []) {
@@ -42,15 +42,15 @@ public enum RigidAlign2D {
 
     public struct Config {
         public var sampleStepCm = 20.0
-        /// ICP 找对应墙的最远距离
+        /// Maximum distance for ICP to match a wall
         public var icpMaxDistCm = 60.0
         public var icpAngleDeg = 10.0
         public var icpIterations = 20
-        /// ICP 最多改多少旋转（度）
+        /// Maximum rotation change by ICP (degrees)
         public var maxRefineRotDeg = 3.0
-        /// 打分：离对应墙这么近算重合
+        /// Scoring: this close to a matching wall counts as overlap
         public var inlierCm = 15.0
-        /// 冲突：落在对方房间里、离对方的墙超过这么远
+        /// Conflict: inside the other side's room and further than this from its walls
         public var conflictCm = 40.0
         public var conflictWeight = 3.0
         public var minOverlapCm = 300.0
@@ -67,14 +67,14 @@ public enum RigidAlign2D {
         public var score: Double
         public var doorsMatched: Int
         public var ambiguous: Bool
-        /// 次优（和最优不是同一个解）的得分
+        /// Score of the runner-up (a different solution from the best)
         public var secondScore: Double?
         public var quality: ScanRegistry.Quality {
             .init(overlapCm: overlapCm.rounded(), residualCm: (residualCm * 10).rounded() / 10, ambiguous: ambiguous)
         }
     }
 
-    // MARK: 自动
+    // MARK: Automatic
 
     public static func auto(target: Features, source: Features, config c: Config = Config()) -> Result? {
         guard !target.walls.isEmpty, !source.walls.isEmpty else { return nil }
@@ -90,7 +90,7 @@ public enum RigidAlign2D {
                           max(td.length, sd.length) <= 1.5 * max(min(td.length, sd.length), 1) else { continue }
                     let t0 = MapARTransform(pRef: td.center, aRef: sd.center, phi: phi)
                     let t = refine(t0, target: target, source: source, config: c)
-                    // ICP 把它拉离了出发的那对门：说明是别处（重复的房间、长走廊）把它吸过去的，不要
+                    // ICP pulled it away from the starting door pair: something elsewhere (a repeated room, a long corridor) attracted it; reject
                     guard t.toMap(sd.center).distance(to: td.center) <= c.doorMatchCm else { continue }
                     if sols.contains(where: { $0.transform.isClose(to: t, tolCm: 30, extentCm: 500) }) { continue }
                     sols.append(evaluate(t, target: target, source: source, config: c))
@@ -108,18 +108,18 @@ public enum RigidAlign2D {
         return best
     }
 
-    /// 墙方向按长度加权的主方向（度，模 90°）
+    /// Dominant wall direction weighted by length (degrees, mod 90°)
     public static func dominantDeg(_ walls: [MapGeometry.Segment]) -> Double {
         var s4 = 0.0, c4 = 0.0
         for w in walls { let r = w.rotationDeg * Double.pi / 180; s4 += w.length * sin(4 * r); c4 += w.length * cos(4 * r) }
         return (s4 == 0 && c4 == 0) ? 0 : atan2(s4, c4) / 4 * 180 / Double.pi
     }
 
-    // MARK: 对应
+    // MARK: Correspondences
 
     struct Match { var p: Point2; var n: Point2; var r: Double; var w: Double; var dirDeg: Double }
 
-    /// 源的墙采样点（已变换）对到目标最近的墙：法向、有符号残差
+    /// Matches the source's wall sample points (transformed) to the nearest target wall: normal, signed residual
     static func matches(_ t: MapARTransform, target: Features, source: Features, maxDist: Double, config c: Config) -> [Match] {
         var out: [Match] = []
         for s0 in source.walls {
@@ -141,7 +141,7 @@ public enum RigidAlign2D {
         return out
     }
 
-    /// 点到线 ICP：精修平移和小旋转（总旋转改动不超过 maxRefineRotDeg）
+    /// Point-to-line ICP: refines translation and a small rotation (total rotation change at most maxRefineRotDeg)
     public static func refine(_ t0: MapARTransform, target: Features, source: Features, config c: Config = Config()) -> MapARTransform {
         var t = t0
         for _ in 0..<c.icpIterations {
@@ -149,7 +149,7 @@ public enum RigidAlign2D {
             guard ms.count >= 3 else { break }
             let wsum = ms.reduce(0) { $0 + $1.w }
             let ctr = ms.reduce(Point2.zero) { $0 + $1.p * $1.w } * (1 / wsum)
-            // J = [n·perp(p − c), n.x, n.y]，最小化 Σ w (r + J δ)²
+            // J = [n·perp(p − c), n.x, n.y], minimize Σ w (r + J δ)²
             var A = [[Double]](repeating: [0, 0, 0], count: 3), b = [0.0, 0, 0]
             for m in ms {
                 let q = m.p - ctr
@@ -184,7 +184,7 @@ public enum RigidAlign2D {
         }
     }
 
-    // MARK: 打分
+    // MARK: Scoring
 
     public static func evaluate(_ t: MapARTransform, target: Features, source: Features, config c: Config = Config()) -> Result {
         let ms = matches(t, target: target, source: source, maxDist: c.inlierCm, config: c)
@@ -200,7 +200,7 @@ public enum RigidAlign2D {
                       score: overlap - c.conflictWeight * conflict, doorsMatched: doors, ambiguous: false, secondScore: nil)
     }
 
-    /// `walls` 落进 `other` 的房间内部、附近又没有 `other` 的墙的长度
+    /// Length of `walls` inside `other`'s rooms with no wall of `other` nearby
     static func conflictLength(walls: [MapGeometry.Segment], into other: Features, config c: Config) -> Double {
         guard !other.units.isEmpty else { return 0 }
         var len = 0.0
@@ -214,7 +214,7 @@ public enum RigidAlign2D {
         return len
     }
 
-    /// 重合的墙里有两组不平行的方向（各至少 1 m）：平移两个方向都被约束住
+    /// The overlapping walls include two non-parallel directions (at least 1 m each): translation is constrained in both directions
     static func twoDirections(_ t: MapARTransform, target: Features, source: Features, config c: Config) -> Bool {
         let ms = matches(t, target: target, source: source, maxDist: c.inlierCm, config: c)
         guard let first = ms.max(by: { $0.w < $1.w }) else { return false }
@@ -223,10 +223,10 @@ public enum RigidAlign2D {
         return a >= 100 && b >= 100
     }
 
-    // MARK: 手动
+    // MARK: Manual
 
-    /// 手动两点对齐：目标地图上的 A、B 对应新段上的 A、B。只解旋转 + 平移；scaleRatio = 目标距离 / 新段距离。
-    /// 两点太近（< 10 cm）返回 nil。
+    /// Manual two-point alignment: A, B on the target map correspond to A, B on the new segment. Solves rotation + translation only; scaleRatio = target distance / segment distance.
+    /// Returns nil when the two points are too close (< 10 cm).
     public static func twoPoints(targetA: Point2, targetB: Point2, sourceA: Point2, sourceB: Point2) -> (transform: MapARTransform, scaleRatio: Double)? {
         let dt = targetB - targetA, ds = sourceB - sourceA
         guard ds.length >= 10, dt.length >= 10 else { return nil }
@@ -235,7 +235,7 @@ public enum RigidAlign2D {
         return (t, dt.length / ds.length)
     }
 
-    /// 旋转离 90° 的整数倍不超过 withinDeg 时吸附过去（绕 pivot 转，pivot 默认 aRef，位置不变）
+    /// Snaps the rotation to the nearest multiple of 90° when within withinDeg (rotating about pivot, aRef by default, keeping the position)
     public static func snapToAxes(_ t: MapARTransform, withinDeg: Double = 3, pivot: Point2? = nil) -> MapARTransform {
         let deg = t.phi * 180 / Double.pi
         let k = (deg / 90).rounded()

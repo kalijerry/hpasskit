@@ -1,23 +1,23 @@
 import Foundation
 
-/// map.json 元素的几何读写层：把 `mapElementList` / `units` 里的东西换成带类型的几何（线段、旋转矩形、多边形），
-/// 做刚体变换后再写回同样的格式（保留原有键，坐标保留 1 位小数）。扫描段合成（`MapComposer`）、
-/// 几何对齐（`RigidAlign2D`）、原点平移（`MapFrameShift`）都用它，不各自手写三角函数。
+/// Geometry read/write layer for map.json elements: turns what is in `mapElementList` / `units` into typed geometry (segments, rotated rectangles, polygons),
+/// applies rigid transforms and writes it back in the same format (existing keys kept, coordinates to 1 decimal). Used by scan-segment composition (`MapComposer`),
+/// geometric alignment (`RigidAlign2D`) and origin shifting (`MapFrameShift`) so none of them hand-write trigonometry.
 ///
-/// 约定（和 `RoomMapBuilder` / `StoreDataLoader` 一致）：
-/// - MapWall / MapDoor / MapWindow / MapOpening：(x, y) 是**中心**，`width` 是长度，`height` 是厚度，
-///   `rotation`（度，y 向下顺时针）是长度方向；
-/// - MapShelf 以及 MapTableFeature / Rect / MapPillar：(x, y) 是**左上角**，绕左上角转；
-/// - 其余带 x / y 的元素按中心；MapCross 的 `points` 是 [x0, y0, x1, y1]。
+/// Conventions (same as `RoomMapBuilder` / `StoreDataLoader`):
+/// - MapWall / MapDoor / MapWindow / MapOpening: (x, y) is the **centre**, `width` the length, `height` the thickness,
+///   `rotation` (degrees, clockwise with y down) the length direction;
+/// - MapShelf and MapTableFeature / Rect / MapPillar: (x, y) is the **top-left corner**, rotated about it;
+/// - other elements with x / y are centres; `points` of MapCross is [x0, y0, x1, y1].
 public enum MapGeometry {
-    /// 按中心解释、有长度方向的线状元素
+    /// Linear elements interpreted by centre, with a length direction
     public static let linearTypes: Set<String> = ["MapWall", "MapDoor", "MapWindow", "MapOpening"]
-    /// 按左上角解释的矩形元素
+    /// Rectangle elements interpreted by top-left corner
     public static let topLeftTypes: Set<String> = ["MapShelf", "MapTableFeature", "Rect", "MapPillar"]
-    /// 由单元派生、合成时重新生成的元素
+    /// Elements derived from units, regenerated on composition
     public static let derivedTypes: Set<String> = ["MapLabel", "MapConnector"]
 
-    // MARK: 数字 / 角度
+    // MARK: Numbers / angles
 
     public static func num(_ v: Any?) -> Double? {
         if let d = v as? Double { return d }
@@ -26,28 +26,28 @@ public enum MapGeometry {
         return nil
     }
 
-    /// 保留 1 位小数（和 RoomMapBuilder 写出的一致）
+    /// Round to 1 decimal (as written by RoomMapBuilder)
     public static func r1(_ v: Double) -> Double { (v * 10).rounded() / 10 }
 
-    /// 角度归一到 (−180, 180]
+    /// Normalise an angle to (−180, 180]
     public static func wrapDeg(_ d: Double) -> Double { MapARTransform.wrapDeg(d) }
 
-    /// 两个方向（度）作为「直线」的夹角，0…90（不分正反）
+    /// Angle between two directions (degrees) as lines, 0…90 (sign ignored)
     public static func lineAngleDiffDeg(_ a: Double, _ b: Double) -> Double {
         var d = abs(a - b).truncatingRemainder(dividingBy: 180)
         if d > 90 { d = 180 - d }
         return d
     }
 
-    // MARK: 线段（墙 / 门 / 窗 / 开口）
+    // MARK: Segments (walls / doors / windows / openings)
 
     public struct Segment: Equatable {
         public var type: String
         public var center: Point2
         public var length: Double
-        /// 长度方向（度）
+        /// Length direction (degrees)
         public var rotationDeg: Double
-        /// 厚度（元素的 height）
+        /// Thickness (the element's height)
         public var thickness: Double
         public var heightCm: Double?
 
@@ -56,24 +56,24 @@ public enum MapGeometry {
             self.thickness = thickness; self.heightCm = heightCm
         }
 
-        /// 两端点
+        /// Both end points
         public init(type: String, a: Point2, b: Point2, thickness: Double, heightCm: Double? = nil) {
             let d = b - a
             self.init(type: type, center: (a + b) * 0.5, length: d.length,
                       rotationDeg: atan2(d.y, d.x) * 180 / Double.pi, thickness: thickness, heightCm: heightCm)
         }
 
-        /// 单位方向向量
+        /// Unit direction vector
         public var direction: Point2 { let r = rotationDeg * Double.pi / 180; return Point2(cos(r), sin(r)) }
         public var a: Point2 { center - direction * (length / 2) }
         public var b: Point2 { center + direction * (length / 2) }
 
-        /// 点到这条线段所在直线的有符号距离（法向 = 方向左转 90°）
+        /// Signed distance from a point to the segment's line (normal = direction turned left 90°)
         public func offset(of p: Point2) -> Double { let u = direction; return (p - a).cross(u) * -1 }
-        /// 点在直线上的投影参数（从 a 起，cm）
+        /// Projection parameter of a point on the line (from a, cm)
         public func param(of p: Point2) -> Double { (p - a).dot(direction) }
 
-        /// 沿线每 step cm 取一个点（含两端附近），返回点
+        /// Points every step cm along the line (including near both ends)
         public func samples(step: Double) -> [Point2] {
             guard length > 0 else { return [center] }
             let n = max(Int((length / step).rounded(.down)), 1)
@@ -89,7 +89,7 @@ public enum MapGeometry {
         }
     }
 
-    /// 线状元素 → 线段；不是线状元素返回 nil
+    /// Linear element → segment; nil if not a linear element
     public static func segment(_ e: [String: Any]) -> Segment? {
         guard let type = e["shapeType"] as? String, linearTypes.contains(type),
               let x = num(e["x"]), let y = num(e["y"]) else { return nil }
@@ -97,7 +97,7 @@ public enum MapGeometry {
                        thickness: num(e["height"]) ?? 10, heightCm: num(e["heightCm"]))
     }
 
-    /// 线段写回元素：在 `template` 的基础上改 x / y / width / height / rotation / heightCm
+    /// Write a segment back to an element: x / y / width / height / rotation / heightCm changed on top of `template`
     public static func element(_ s: Segment, template: [String: Any] = [:]) -> [String: Any] {
         var e = template
         e["shapeType"] = s.type
@@ -108,13 +108,13 @@ public enum MapGeometry {
         return e
     }
 
-    /// 地图里所有线状元素（可按类型过滤）
+    /// All linear elements in the map (optionally filtered by type)
     public static func segments(_ root: [String: Any], types: Set<String> = linearTypes) -> [Segment] {
         (root["mapElementList"] as? [[String: Any]] ?? []).compactMap(segment).filter { types.contains($0.type) }
     }
 
-    /// 两条线段所在直线上的区间并集：把 `s` 投到 `base` 的直线上，返回合并后的线段（位置、方向、厚度沿用 base，高度取大）。
-    /// 区间不重叠且间隙大于 maxGapCm 时返回 nil。
+    /// Union of the intervals of two segments on one line: project `s` onto the line of `base` and return the merged segment (position, direction, thickness from base, larger height).
+    /// nil when the intervals do not overlap and the gap exceeds maxGapCm.
     public static func unionOnLine(_ base: Segment, _ s: Segment, maxGapCm: Double) -> Segment? {
         let t1 = base.param(of: s.a), t2 = base.param(of: s.b)
         let lo = min(t1, t2), hi = max(t1, t2)
@@ -128,14 +128,14 @@ public enum MapGeometry {
         return out
     }
 
-    // MARK: 旋转矩形（家具）
+    // MARK: Rotated rectangles (furniture)
 
-    /// 左上角 + 绕左上角旋转 → 中心
+    /// Top-left + rotation about top-left → centre
     public static func rectCenter(topLeft p: Point2, width w: Double, height h: Double, rotationDeg: Double) -> Point2 {
         StoreDataLoader.centerOfRect(x: p.x, y: p.y, width: w, height: h, rotationDeg: rotationDeg)
     }
 
-    /// 中心 → 左上角（`rectCenter` 的逆运算）
+    /// Centre → top-left (inverse of `rectCenter`)
     public static func rectTopLeft(center c: Point2, width w: Double, height h: Double, rotationDeg: Double) -> Point2 {
         let r = rotationDeg * Double.pi / 180
         let cs = cos(r), sn = sin(r)
@@ -150,7 +150,7 @@ public enum MapGeometry {
         public var rotationDeg: Double
     }
 
-    /// MapShelf（扫描出的家具）→ 中心表示；类别取编号 `Room-类别-序号` 的中段，否则用整个编号
+    /// MapShelf (scanned furniture) → centre representation; category from the middle part of the id `Room-category-n`, otherwise the whole id
     public static func rect(_ e: [String: Any]) -> RectItem? {
         guard let type = e["shapeType"] as? String, topLeftTypes.contains(type),
               let x = num(e["x"]), let y = num(e["y"]) else { return nil }
@@ -159,7 +159,7 @@ public enum MapGeometry {
                         width: w, height: h, rotationDeg: rot)
     }
 
-    /// 房间扫描家具编号 `Room-类别-序号` 里的类别；不是这种编号返回 nil
+    /// Category in a room-scan furniture id `Room-category-n`; nil for other ids
     public static func furnitureCategory(_ e: [String: Any]) -> String? {
         guard let code = e["code"] as? String, code.hasPrefix("Room-") else { return nil }
         let parts = code.split(separator: "-")
@@ -167,9 +167,9 @@ public enum MapGeometry {
         return parts[1..<(parts.count - 1)].joined(separator: "-")
     }
 
-    // MARK: 元素的刚体变换
+    // MARK: Rigid transforms of elements
 
-    /// 一个元素做刚体变换（地图坐标 → 新地图坐标），其余键原样保留
+    /// Rigid transform of one element (map coordinates → new map coordinates); other keys are kept unchanged
     public static func transform(element e: [String: Any], by t: MapARTransform) -> [String: Any] {
         var e = e
         let type = e["shapeType"] as? String ?? ""
@@ -198,7 +198,7 @@ public enum MapGeometry {
         return e
     }
 
-    /// 元素的参考点（中心），算范围、判断在不在某块区域里用
+    /// Reference point (centre) of an element, for bounds and region tests
     public static func center(_ e: [String: Any]) -> Point2? {
         if let r = rect(e) { return r.center }
         if let pts = e["points"] as? [Any] {
@@ -209,7 +209,7 @@ public enum MapGeometry {
         return Point2(x, y)
     }
 
-    /// 元素占到的点（线段两端、矩形四角、其他元素的中心），算范围用
+    /// Points an element occupies (segment ends, rectangle corners, centres of other elements), for bounds
     public static func extentPoints(_ e: [String: Any]) -> [Point2] {
         if let s = segment(e) { return [s.a, s.b] }
         if let r = rect(e) {
@@ -224,9 +224,9 @@ public enum MapGeometry {
         return center(e).map { [$0] } ?? []
     }
 
-    // MARK: 多边形
+    // MARK: Polygons
 
-    /// [x0, y0, x1, y1, …] → 点
+    /// [x0, y0, x1, y1, …] → points
     public static func polygon(_ v: Any?) -> [Point2] {
         let f = (v as? [Any] ?? []).compactMap(num)
         return stride(from: 0, to: f.count - 1, by: 2).map { Point2(f[$0], f[$0 + 1]) }
@@ -234,7 +234,7 @@ public enum MapGeometry {
 
     public static func flat(_ poly: [Point2]) -> [Double] { poly.flatMap { [r1($0.x), r1($0.y)] } }
 
-    /// 面积（绝对值，cm²）
+    /// Area (absolute, cm²)
     public static func area(_ p: [Point2]) -> Double {
         var s = 0.0
         for i in p.indices { let a = p[i], b = p[(i + 1) % p.count]; s += a.x * b.y - b.x * a.y }
@@ -243,7 +243,7 @@ public enum MapGeometry {
 
     public static func centroid(_ p: [Point2]) -> Point2 { RoomMapBuilder.polygonCentroid(p) }
 
-    /// 点到多边形边界的距离
+    /// Distance from a point to the polygon boundary
     public static func distanceToBoundary(_ p: Point2, _ poly: [Point2]) -> Double {
         var best = Double.infinity
         for i in poly.indices {
@@ -259,14 +259,14 @@ public enum MapGeometry {
         return p.distance(to: a + d * t)
     }
 
-    /// 点在多边形里，或者在多边形外但离边界不超过 marginCm（多边形外扩判定）
+    /// The point is inside the polygon, or outside but within marginCm of the boundary (grown polygon test)
     public static func isWithin(_ poly: [Point2], _ p: Point2, marginCm: Double) -> Bool {
         guard poly.count >= 3 else { return false }
         if pointInPolygon(p, poly) { return true }
         return marginCm > 0 && distanceToBoundary(p, poly) <= marginCm
     }
 
-    /// `poly` 的面积里有多大比例落在 `others` 的并集里（按 step cm 的格子采样近似）
+    /// Share of `poly`'s area that falls inside the union of `others` (approximated by sampling a step-cm grid)
     public static func shareInside(_ poly: [Point2], _ others: [[Point2]], step: Double = 20) -> Double {
         guard poly.count >= 3, !others.isEmpty else { return 0 }
         let xs = poly.map(\.x), ys = poly.map(\.y)
@@ -287,7 +287,7 @@ public enum MapGeometry {
         return n == 0 ? 0 : Double(k) / Double(n)
     }
 
-    /// 两个单元是不是同一个房间：任一方的质心落在另一方里，并且面积比在 [1/ratio, ratio] 之内
+    /// Whether two units are the same room: either centroid lies in the other, and the area ratio is within [1/ratio, ratio]
     public static func sameRoom(_ a: [Point2], _ b: [Point2], maxAreaRatio: Double = 2) -> Bool {
         guard a.count >= 3, b.count >= 3 else { return false }
         let aa = area(a), ab = area(b)
@@ -295,7 +295,7 @@ public enum MapGeometry {
         return pointInPolygon(centroid(a), b) || pointInPolygon(centroid(b), a)
     }
 
-    // MARK: 单元
+    // MARK: Units
 
     public struct UnitPolygon: Equatable {
         public var id: String
@@ -325,7 +325,7 @@ public enum MapGeometry {
 
     public static func root(_ json: Data) throws -> [String: Any] {
         guard var r = try JSONSerialization.jsonObject(with: json) as? [String: Any] else {
-            throw StoreDataError.unsupportedFormat("地图根节点不是对象")
+            throw StoreDataError.unsupportedFormat("map root is not an object")
         }
         if let d = r["data"] as? [String: Any], r["mapElementList"] == nil { r = d }
         return r
@@ -335,7 +335,7 @@ public enum MapGeometry {
         try JSONSerialization.data(withJSONObject: root, options: [.prettyPrinted, .sortedKeys])
     }
 
-    /// map.json 里的 arAlign
+    /// arAlign in map.json
     public static func arAlign(_ root: [String: Any]) -> MapARTransform? {
         guard let a = root["arAlign"] as? [String: Any], let phi = num(a["phi"]), let x = num(a["pRefX"]), let y = num(a["pRefY"]) else { return nil }
         return MapARTransform(pRef: Point2(x, y), aRef: Point2(num(a["aRefX"]) ?? 0, num(a["aRefY"]) ?? 0), phi: phi)
@@ -347,7 +347,7 @@ public enum MapGeometry {
 }
 
 extension GeoRef {
-    /// 地图坐标做了刚体变换（新坐标 = t.toMap(旧坐标)）之后的 geoRef：同一个物理点的经纬度不变。
+    /// geoRef after a rigid transform of map coordinates (new = t.toMap(old)): the longitude/latitude of a physical point does not change.
     public func transformed(by t: MapARTransform) -> GeoRef {
         var g = self
         g.rotationDeg = GeoRef.wrapDeg(rotationDeg - t.angleDeg)

@@ -2,7 +2,7 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// 房间扫描出的椅子：仍是实物（射线测距用），但不挡走路（`StoreMap.motionObstacles`）。
+/// Chairs from a room scan: still physical objects (for ray ranging) but they do not block walking (`StoreMap.motionObstacles`).
 final class MovableFurnitureTests: XCTestCase {
     func testChairIsMovableOtherFurnitureIsNot() {
         XCTAssertTrue(ShelfClassifier.isMovable(code: "Room-chair-4"))
@@ -25,8 +25,8 @@ final class MovableFurnitureTests: XCTestCase {
         XCTAssertEqual(map.physicalShelves.count, 2)
         XCTAssertEqual(map.motionObstacles.map(\.code), ["Room-table-1"])
         let g = try XCTUnwrap(RoomGraph(map: map))
-        XCTAssertFalse(g.isOpen(Point2(150, 130)))     // 桌子本体
-        XCTAssertTrue(g.isOpen(Point2(375, 125)))      // 椅子本体：能走
+        XCTAssertFalse(g.isOpen(Point2(150, 130)))     // the desk itself
+        XCTAssertTrue(g.isOpen(Point2(375, 125)))      // the chair itself: walkable
         let w = try XCTUnwrap(WalkableMap(roomsOf: map))
         XCTAssertTrue(w.wallMotionIsClear(from: Point2(300, 125), to: Point2(450, 125)))
         XCTAssertFalse(w.wallMotionIsClear(from: Point2(60, 130), to: Point2(250, 130)))

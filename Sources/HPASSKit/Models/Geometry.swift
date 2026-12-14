@@ -1,6 +1,6 @@
 import Foundation
 
-/// 二维点。地图 / 指纹 / 导航相关一律用厘米（场地地图坐标，y 轴向下）；融合引擎内部用米。
+/// 2D point. Maps, fingerprints and navigation use centimetres (venue map coordinates, y axis down); the fusion engine uses metres internally.
 public struct Point2: Hashable, Codable, CustomStringConvertible {
     public var x: Double
     public var y: Double
@@ -24,7 +24,7 @@ public struct Point2: Hashable, Codable, CustomStringConvertible {
     public var description: String { String(format: "(%.1f, %.1f)", x, y) }
 }
 
-/// 点是否在多边形内（射线法）。
+/// Whether a point is inside a polygon (ray casting).
 public func pointInPolygon(_ p: Point2, _ poly: [Point2]) -> Bool {
     guard poly.count >= 3 else { return false }
     var inside = false
@@ -37,7 +37,7 @@ public func pointInPolygon(_ p: Point2, _ poly: [Point2]) -> Bool {
     return inside
 }
 
-/// 点是否在「中心 + 尺寸 + 旋转（度，y 向下顺时针）」的矩形里，四周再放宽 margin。
+/// Whether a point is inside the rectangle "centre + size + rotation (degrees, clockwise with y down)", widened by margin on every side.
 public func pointInRotatedRect(_ p: Point2, center c: Point2, width w: Double, height h: Double,
                                rotationDeg: Double, margin: Double = 0) -> Bool {
     let r = rotationDeg * Double.pi / 180

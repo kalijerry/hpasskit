@@ -2,10 +2,10 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// Wi-Fi 指纹（kNN）、wifi.csv 读取和 Wi-Fi 冷启动（只在评估 `--wifi` 时用）。
+/// Wi-Fi fingerprint (kNN), wifi.csv loading and Wi-Fi cold start (only for evaluation `--wifi`).
 final class WiFiFingerprintTests: XCTestCase {
 
-    /// 40 m × 10 m 的场地，AP 每 8 m 一个、两排；信号按对数距离衰减，-95 dBm 以下听不到。
+    /// A 40 m × 10 m site with an AP every 8 m in two rows; signal falls with log distance, inaudible below -95 dBm.
     private let aps: [(String, Point2)] = (0..<12).map { k in
         ("00:00:00:00:00:\(String(format: "%02x", k))", Point2(200 + Double(k % 6) * 800, k < 6 ? 100 : 900))
     }
@@ -19,7 +19,7 @@ final class WiFiFingerprintTests: XCTestCase {
         return WiFiScan(tMs: t, rssi: r)
     }
 
-    /// 建图：沿 y = 300、500、700 三条线来回走，每 2 s（约 2.4 m）扫一次
+    /// Build: walk back and forth along y = 300, 500, 700, one scan every 2 s (about 2.4 m)
     private func builtMap() -> WiFiFingerprintMap {
         let b = WiFiFingerprintBuilder()
         for (n, y) in [300.0, 500, 700].enumerated() {
@@ -52,7 +52,7 @@ final class WiFiFingerprintTests: XCTestCase {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("wifi-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: dir) }
-        // 没有 wifi.csv：空
+        // No wifi.csv: empty
         XCTAssertEqual(SurveySessionLoader.loadWiFi(dir), [])
         let text = """
         t_ms,bssid,rssi,freq
@@ -74,11 +74,11 @@ final class WiFiFingerprintTests: XCTestCase {
     }
 
     func testDistanceUsesUnionWithMissingValue() {
-        // a 听到 0、1，b 听到 1、2：并集 {0,1,2}，差 = (-60+100, -70+75, -100+80) = (40, 5, -20)
+        // a hears 0, 1; b hears 1, 2: union {0,1,2}, difference = (-60+100, -70+75, -100+80) = (40, 5, -20)
         let d = WiFiFingerprintMap.distance([(0, -60), (1, -70)], [(1, -75), (2, -80)], missing: -100)
         let sq: Double = 1600 + 25 + 400
         XCTAssertEqual(d, (sq / 3).squareRoot(), accuracy: 1e-9)
-        // 指纹库里没有的 AP 也算进并集
+        // APs missing from the fingerprint database also count in the union
         let e = WiFiFingerprintMap.distance([(0, -60)], [(0, -60)], missing: -100, extra: (sum: 900, n: 1))
         XCTAssertEqual(e, (900.0 / 2).squareRoot(), accuracy: 1e-9)
     }
@@ -91,7 +91,7 @@ final class WiFiFingerprintTests: XCTestCase {
             XCTAssertNotNil(f)
             XCTAssertLessThan(f!.position.distance(to: p), 250, "\(p)")
         }
-        // 完全一样的扫描：最近的一条权重最大，结果就在它附近
+        // An identical scan: the nearest entry has the largest weight, the result is next to it
         let exact = m.entries[20].position
         XCTAssertLessThan(m.locate(scan(at: exact), k: 5)!.position.distance(to: exact), 150)
     }
@@ -123,7 +123,7 @@ final class WiFiFingerprintTests: XCTestCase {
         XCTAssertLessThan(after.spreadCm, before.spreadCm / 2)
     }
 
-    /// Wi-Fi 冷启动：第一次扫描之前不报位置；位姿坐标系转了 90°（朝向不知道），一路有 Wi-Fi，走一段之后报的位置在真值附近
+    /// Wi-Fi cold start: no position before the first scan; pose frame rotated 90° (heading unknown), Wi-Fi all the way; after a while the reported position is near the truth
     func testColdStartSeedsAtFirstFixAndConverges() {
         let m = builtMap()
         let sh = ShadowLocalizer(field: flatField(), walkable: nil, useRawMag: false)
@@ -134,14 +134,14 @@ final class WiFiFingerprintTests: XCTestCase {
         var last: MagneticEstimate?
         var lastTruth = Point2.zero
         var reportedBeforeScan = false
-        // 来回走两趟 y = 500，每步 20 cm、约 0.17 s；每 2 s 一次扫描
+        // Walk y = 500 back and forth twice, 20 cm per step, about 0.17 s; one scan every 2 s
         var path: [Point2] = []
         for i in 0...170 { path.append(Point2(300 + Double(i) * 20, 500)) }
         for i in 0...170 { path.append(Point2(3700 - Double(i) * 20, 500)) }
         var nextScan: Int64 = 1000
         for p in path {
             t += 170
-            a = Point2(-(p.y - 500), p.x - 300)          // 位姿坐标系 = 地图转 90°
+            a = Point2(-(p.y - 500), p.x - 300)          // pose frame = map rotated 90°
             if t >= nextScan { sh.wifiScan(scan(at: p, t: t)); nextScan += 2000 }
             if let e = sh.pose(a: a, normal: true, tMs: t) {
                 if !sh.wifiSeeded && e.converged { reportedBeforeScan = true }
@@ -156,13 +156,13 @@ final class WiFiFingerprintTests: XCTestCase {
         XCTAssertLessThan(last!.position.distance(to: lastTruth), 300)
     }
 
-    /// 第一次 Wi-Fi 定位是离群值（离真值 34 m，起点撒开的 4σ 外）：之后连续几次定位都离粒子很远 → 重新撒粒子，最后报的位置回到真值附近。
-    /// 另外：Wi-Fi 冷启动不用蓝牙；换运动来源也不把钉死的地磁权重改回去。
+    /// The first Wi-Fi fix is an outlier (34 m from the truth, outside 4σ of the start spread): later fixes stay far from the particles → respawn, and the final position is back near the truth.
+    /// Also: Wi-Fi cold start uses no BLE; changing the motion source does not restore the pinned magnetic weight.
     func testOutlierFirstFixIsReseededAndBLEIgnored() {
         let m = builtMap()
         let sh = ShadowLocalizer(field: flatField(), walkable: nil, useRawMag: false)
         sh.enableWiFi(m, odometry: .pdr)
-        // 蓝牙底图：一片标签在 x = 35 m（离走的路很远），一直「听到」它；Wi-Fi 模式下不该有任何蓝牙判丢
+        // BLE base map: one tag at x = 35 m (far from the path), always "heard"; Wi-Fi mode should never declare lost from BLE
         sh.bleMap = BLEFingerprintMap(cellCm: 200, cells: [], tags: ["far": .init(x: 3500, y: 500, maxRssi: -60, samples: 50),
                                                                       "far2": .init(x: 3600, y: 500, maxRssi: -60, samples: 50)])
         var t: Int64 = 0
@@ -170,7 +170,7 @@ final class WiFiFingerprintTests: XCTestCase {
         var lastTruth = Point2.zero
         var nextScan: Int64 = 1000
         var first = true
-        // 来回走两趟 y = 500
+        // Walk y = 500 back and forth twice
         var path: [Point2] = []
         for i in 0...170 { path.append(Point2(300 + Double(i) * 20, 500)) }
         for i in 0...170 { path.append(Point2(3700 - Double(i) * 20, 500)) }
@@ -179,7 +179,7 @@ final class WiFiFingerprintTests: XCTestCase {
             sh.bleReading(tMs: t, id: "far", rssi: -60)
             sh.bleReading(tMs: t, id: "far2", rssi: -62)
             if t >= nextScan {
-                sh.wifiScan(scan(at: first ? Point2(3700, 500) : p, t: t))     // 第一次：离真值 34 m
+                sh.wifiScan(scan(at: first ? Point2(3700, 500) : p, t: t))     // first: 34 m from the truth
                 first = false
                 nextScan += 2000
             }
@@ -191,7 +191,7 @@ final class WiFiFingerprintTests: XCTestCase {
         XCTAssertLessThan(last!.position.distance(to: lastTruth), 300)
         sh.localizer.setOdometry(.vio)
         XCTAssertEqual(sh.localizer.config.convergedMagWeight, WiFiColdStartProfile.magneticWeight)
-        // 没钉死的跟踪档：换来源照常换权重
+        // Tracking profile not pinned: changing the source changes weights as usual
         let tr = MagneticLocalizer(field: flatField(), config: .tracking(odometry: .pdr), seed: 1)
         tr.setOdometry(.vio)
         XCTAssertEqual(tr.config.convergedMagWeight, 0.1)

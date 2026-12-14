@@ -1,21 +1,21 @@
 import Foundation
 
-/// 货架级 RSSI 指纹定位器。
+/// Shelf-level RSSI fingerprint positioner.
 ///
-/// 流水线（都是教科书方法）：
-///   滑动窗口聚合 → 每点截断高斯似然（含漏检惩罚）→ 邻居图上的在线 Viterbi 平滑
-///   → 后验加权的 WKNN 加权质心 → 置信度 / 不确定度
+/// Pipeline (all textbook methods):
+///   sliding-window aggregation → per-point truncated Gaussian likelihood (with missed-detection penalty) → online Viterbi smoothing on the neighbour graph
+///   → posterior-weighted WKNN centroid → confidence / uncertainty
 ///
-/// 线程约定：非线程安全。约定在同一个串行队列上调用（例如 BLE 回调队列）。
+/// Threading: not thread-safe. Call on one serial queue (for example the BLE callback queue).
 public final class FingerprintPositioner {
 
-    // MARK: 状态
+    // MARK: State
 
     private var index: FPPointIndex
     private var buffer: [BLEReading] = []
     private var bufferSorted = true
 
-    /// 在线 Viterbi 的每状态最优 log 概率（已逐帧减去最大值）。nil = 尚未初始化
+    /// Best log probability per state for online Viterbi (max subtracted every frame). nil = not initialised yet
     private var delta: [Double]?
     private var lastEstimateMs: Int64?
     private var badFrames = 0
@@ -28,7 +28,7 @@ public final class FingerprintPositioner {
             let needRebuild = newValue.missExpectThresholdDb != _config.missExpectThresholdDb
             _config = newValue
             if needRebuild {
-                // strongShelves 依赖该阈值，改了就重建索引
+                // strongShelves depends on this threshold; rebuild the index when it changes
                 index = FPPointIndex(points: index.rawPoints, tagToShelf: index.tagToShelf,
                                      missExpectThreshold: newValue.missExpectThresholdDb)
                 delta = nil
@@ -42,7 +42,7 @@ public final class FingerprintPositioner {
                                   missExpectThreshold: config.missExpectThresholdDb)
     }
 
-    // MARK: 输入
+    // MARK: Input
 
     public func add(_ readings: [BLEReading]) {
         guard !readings.isEmpty else { return }
@@ -53,7 +53,7 @@ public final class FingerprintPositioner {
             bufferSorted = false
         }
         buffer.append(contentsOf: readings)
-        // 缓冲区只需要覆盖最长窗口的两倍
+        // The buffer only needs to cover twice the longest window
         if let newest = readings.map(\.tMs).max() {
             let keepFrom = newest - Swift.max(_config.maxWindowMs, _config.windowMs) * 2
             if buffer.count > 512 || buffer.first.map({ $0.tMs < keepFrom }) == true {
@@ -70,7 +70,7 @@ public final class FingerprintPositioner {
         badFrames = 0
     }
 
-    /// 已知起点时给 Viterbi 一个先验（高斯，sigma 取 150 cm 量级）。
+    /// Give Viterbi a prior when the start is known (Gaussian, sigma on the order of 150 cm).
     public func seed(position: Point2) {
         guard index.count > 0 else { return }
         let sigma = 150.0
@@ -85,9 +85,9 @@ public final class FingerprintPositioner {
         badFrames = 0
     }
 
-    // MARK: 输出
+    // MARK: Output
 
-    /// 建议约 1 Hz 调用。窗口内没有可用读数时返回 nil。
+    /// Call at about 1 Hz. Returns nil when the window has no usable readings.
     public func estimate(nowMs: Int64) -> PositionEstimate? {
         guard index.count > 0 else { return nil }
         let win = window(nowMs: nowMs)
@@ -106,7 +106,7 @@ public final class FingerprintPositioner {
             matched[i] = r.matched
         }
 
-        // --- 在线 Viterbi 平滑 ---
+        // --- Online Viterbi smoothing ---
         var logPost = ll
         if _config.useGraphSmoothing {
             logPost = viterbiStep(ll: ll, norms: norms, nowMs: nowMs)
@@ -121,7 +121,7 @@ public final class FingerprintPositioner {
                             readingsUsed: agg.kept)
     }
 
-    /// pointId → 归一化后验（热力图用）。不推进 Viterbi 状态。
+    /// pointId → normalised posterior (for heat maps). Does not advance the Viterbi state.
     public func scores(nowMs: Int64) -> [String: Double] {
         guard index.count > 0 else { return [:] }
         let win = window(nowMs: nowMs)
@@ -134,7 +134,7 @@ public final class FingerprintPositioner {
             ll[i] = index.logLikelihood(agg.observations, at: i, params: p).scaled
         }
         if _config.useGraphSmoothing, let d = delta {
-            // 只做一次「先验 + 似然」，不写回 delta
+            // Only one "prior + likelihood" step; delta is not written back
             let prior = transitionPrior(from: d, dtSec: dtSeconds(nowMs: nowMs))
             for i in 0..<ll.count { ll[i] += prior[i] }
         }
@@ -145,88 +145,88 @@ public final class FingerprintPositioner {
         return out
     }
 
-    // MARK: 数据体检
+    // MARK: Data check
 
-    /// 返回人读的数据问题列表，空 = 没发现问题。
+    /// Returns a human-readable list of data problems; empty = none found.
     public func validate() -> [String] {
         var msgs: [String] = []
         let models = index.models
 
         if models.isEmpty {
-            msgs.append("指纹库为空：没有任何指纹点")
+            msgs.append("Fingerprint database is empty: no fingerprint points")
             return msgs
         }
         if models.count < 2 {
-            msgs.append("指纹点少于 2 个，无法做图平滑")
+            msgs.append("Fewer than 2 fingerprint points: graph smoothing impossible")
         }
         for id in index.duplicateIds {
-            msgs.append("重复的指纹点 id：\(id)（只保留了第一条）")
+            msgs.append("Duplicate fingerprint point id: \(id) (only the first kept)")
         }
         if index.tagToShelf.isEmpty {
-            msgs.append("标签→货架映射为空，所有读数都会被当成未知标签丢弃")
+            msgs.append("Tag → shelf mapping is empty: every reading will be dropped as an unknown tag")
         }
 
-        // 区间本身的问题（用原始数据，才能看到被 merge 掉的异常）
+        // Problems in the intervals themselves (use the raw data to see anomalies hidden by merging)
         var dbShelves = Set<String>()
         for p in index.rawPoints {
             if p.ranges.isEmpty {
-                msgs.append("指纹点 \(p.id) 没有任何 RSSI 区间（无区间，永远不会被匹配）")
+                msgs.append("Fingerprint point \(p.id) has no RSSI interval (it can never be matched)")
             }
             for r in p.ranges {
                 if r.shelfCode.isEmpty {
-                    msgs.append("指纹点 \(p.id) 有一条区间的 shelfCode 为空")
+                    msgs.append("Fingerprint point \(p.id) has an interval with an empty shelfCode")
                     continue
                 }
                 dbShelves.insert(r.shelfCode)
                 if r.minRSSI > r.maxRSSI {
-                    msgs.append("指纹点 \(p.id) 货架 \(r.shelfCode)(type=\(r.type)) 的 minRSSI(\(r.minRSSI)) > maxRSSI(\(r.maxRSSI))")
+                    msgs.append("Fingerprint point \(p.id) shelf \(r.shelfCode)(type=\(r.type)): minRSSI(\(r.minRSSI)) > maxRSSI(\(r.maxRSSI))")
                 }
                 let lo = Swift.min(r.minRSSI, r.maxRSSI), hi = Swift.max(r.minRSSI, r.maxRSSI)
                 if lo < -110 || hi > -10 {
-                    msgs.append("指纹点 \(p.id) 货架 \(r.shelfCode)(type=\(r.type)) 的 RSSI 越界：[\(lo), \(hi)]")
+                    msgs.append("Fingerprint point \(p.id) shelf \(r.shelfCode)(type=\(r.type)): RSSI out of range [\(lo), \(hi)]")
                 }
                 if hi - lo > 40 {
-                    msgs.append("指纹点 \(p.id) 货架 \(r.shelfCode)(type=\(r.type)) 的区间过宽：\(hi - lo) dB，判别力很弱")
+                    msgs.append("Fingerprint point \(p.id) shelf \(r.shelfCode)(type=\(r.type)): interval too wide, \(hi - lo) dB, weak discrimination")
                 }
             }
         }
 
-        // 邻居图
+        // Neighbour graph
         for (pid, nid) in index.danglingNeighbours {
-            msgs.append("指纹点 \(pid) 的邻居 \(nid) 不存在")
+            msgs.append("Fingerprint point \(pid): neighbour \(nid) does not exist")
         }
         for m in models where m.neighbours.isEmpty {
-            msgs.append("指纹点 \(m.id) 没有邻居（孤立点，图平滑会把它锁死）")
+            msgs.append("Fingerprint point \(m.id) has no neighbours (isolated; graph smoothing would lock it)")
         }
         for m in models {
             for j in m.neighbours where !index.models[j].neighbours.contains(where: { index.models[$0].id == m.id }) {
-                msgs.append("邻居关系不对称：\(m.id) → \(models[j].id)，但反向没有")
+                msgs.append("Asymmetric neighbours: \(m.id) → \(models[j].id), but not the reverse")
             }
         }
 
-        // 坐标
+        // Coordinates
         for i in 0..<models.count {
             for j in (i + 1)..<models.count where models[i].position.distance(to: models[j].position) < 1.0 {
-                msgs.append("指纹点 \(models[i].id) 与 \(models[j].id) 坐标重合：\(models[i].position)")
+                msgs.append("Fingerprint points \(models[i].id) and \(models[j].id) share coordinates: \(models[i].position)")
             }
         }
 
-        // 覆盖率
+        // Coverage
         let mappedShelves = Set(index.tagToShelf.values)
         let unmapped = dbShelves.subtracting(mappedShelves).sorted()
         if !unmapped.isEmpty {
             let shown = unmapped.prefix(8).joined(separator: ", ")
-            msgs.append("指纹库中的 \(unmapped.count) 个货架在标签映射中不存在（永远扫不到）：\(shown)")
+            msgs.append("\(unmapped.count) shelves in the fingerprint database are missing from the tag mapping (never scanned): \(shown)")
         }
         let unused = mappedShelves.subtracting(dbShelves).sorted()
         if !unused.isEmpty {
             let shown = unused.prefix(8).joined(separator: ", ")
-            msgs.append("标签映射中的 \(unused.count) 个货架在指纹库里没有区间（读数会被当成意外货架）：\(shown)")
+            msgs.append("\(unused.count) shelves in the tag mapping have no interval in the fingerprint database (readings will be treated as unexpected shelves): \(shown)")
         }
         return msgs
     }
 
-    // MARK: - 内部
+    // MARK: - Internals
 
     private func scoreParams() -> FPScoreParams {
         FPScoreParams(sigmaFloor: Swift.max(_config.sigmaFloorDb, 0.5),
@@ -239,7 +239,7 @@ public final class FingerprintPositioner {
                       strongObsThreshold: _config.strongObsThresholdDb)
     }
 
-    /// 取窗口；读数不够时放宽到 maxWindowMs（仍然不够也照常输出，只是置信度低）。
+    /// Take a window; widen to maxWindowMs when there are too few readings (still output if not enough, just with low confidence).
     private func window(nowMs: Int64) -> [BLEReading] {
         if !bufferSorted {
             buffer.sort { $0.tMs < $1.tMs }
@@ -262,18 +262,18 @@ public final class FingerprintPositioner {
         return Swift.min(Swift.max(dt, 0.2), 5.0)
     }
 
-    /// 转移先验：max over {自身 ∪ 邻居}（按速度门控惩罚），并给所有状态一个
-    /// 「从全局最优跳过来」的下界 —— 这就是 HMM 里的小概率任意跳转，保证真跳转时能恢复。
+    /// Transition prior: max over {self ∪ neighbours} (with a speed-gated penalty), plus a lower bound for every state
+    /// "jump from the global best": the small-probability arbitrary jump of an HMM, which lets a real jump recover.
     private func transitionPrior(from d: [Double], dtSec: Double) -> [Double] {
         let n = index.count
         var prior = [Double](repeating: -Double.greatestFiniteMagnitude, count: n)
         guard d.count == n, n > 0 else { return [Double](repeating: 0, count: n) }
         let best = d.max() ?? 0
         let jumpFloor = best - Swift.max(_config.jumpLogPenalty, 1.0)
-        // 速度门控的 sigma：一个采样间隔内「正常」能走多远
+        // Speed-gate sigma: how far one can "normally" walk in one sampling interval
         let sigmaMove = Swift.max(_config.maxSpeedCmPerSec * dtSec, 10.0)
         for j in 0..<n {
-            var b = d[j]                                  // 自转移，无惩罚
+            var b = d[j]                                  // self transition, no penalty
             for i in index.models[j].neighbours {
                 let dist = index.models[i].position.distance(to: index.models[j].position)
                 let z = dist / sigmaMove
@@ -285,10 +285,10 @@ public final class FingerprintPositioner {
         return prior
     }
 
-    /// 在线 Viterbi：每状态只保留最优 log 概率，不存路径（无界存储）。
+    /// Online Viterbi: keep only the best log probability per state, no paths (bounded storage).
     private func viterbiStep(ll: [Double], norms: [Double], nowMs: Int64) -> [Double] {
         let n = index.count
-        // 持续拟合极差 → 认为处在未知区域，重启
+        // Persistently very poor fit → assume an unknown area and restart
         let bestNorm = norms.max() ?? 0
         if bestNorm < _config.badFitNormThreshold {
             badFrames += 1
@@ -314,7 +314,7 @@ public final class FingerprintPositioner {
         return nd
     }
 
-    /// 减去最大值并裁掉下界，防止数值漂移。
+    /// Subtract the maximum and clip the lower bound to prevent numerical drift.
     private static func normalizeInPlace(_ v: inout [Double], lowerBound: Double) {
         guard let m = v.max() else { return }
         for i in 0..<v.count { v[i] = Swift.max(v[i] - m, lowerBound) }
@@ -329,7 +329,7 @@ public final class FingerprintPositioner {
         return e
     }
 
-    /// WKNN 加权质心 + 置信度 / 不确定度
+    /// WKNN centroid + confidence / uncertainty
     private func makeEstimate(tMs: Int64, posterior: [Double], norms: [Double], matched: [Int],
                               readingsUsed: Int) -> PositionEstimate {
         let n = posterior.count
@@ -342,7 +342,7 @@ public final class FingerprintPositioner {
                                     uncertaintyCm: 1e4, readingsUsed: readingsUsed, candidates: [])
         }
 
-        // --- WKNN 加权质心：取后验最大的 k 个点，按后验归一化加权 ---
+        // --- WKNN centroid: the k points with the largest posterior, weighted by normalised posterior ---
         let k = Swift.min(Swift.max(_config.k, 1), n)
         let top = Array(order.prefix(k))
         var wsum = 0.0
@@ -354,14 +354,14 @@ public final class FingerprintPositioner {
             cy += index.models[i].position.y * w
         }
         if wsum <= 1e-12 {
-            // 后验全是 0（数值退化）：退化成等权质心
+            // All posteriors zero (numerical degeneration): fall back to an equal-weight centroid
             wsum = Double(top.count)
             cx = 0; cy = 0
             for i in top { cx += index.models[i].position.x; cy += index.models[i].position.y }
         }
         let centroid = Point2(cx / wsum, cy / wsum)
 
-        // --- 后验尖锐度：top-m 归一化熵 ---
+        // --- Posterior sharpness: normalised entropy of the top m ---
         let m = Swift.min(8, n)
         let headRaw = order.prefix(m).map { posterior[$0] }
         let headSum = headRaw.reduce(0, +)
@@ -375,7 +375,7 @@ public final class FingerprintPositioner {
             sharp = Swift.max(0.0, Swift.min(1.0, 1.0 - h / log(Double(m))))
         }
 
-        // --- top-k 的空间散布（加权标准差）---
+        // --- Spatial spread of the top k (weighted standard deviation) ---
         var varSum = 0.0
         if wsum > 1e-12 {
             for i in top {
@@ -387,14 +387,14 @@ public final class FingerprintPositioner {
         let spread = sqrt(Swift.max(varSum, 0))
         let spreadTerm = 1.0 / (1.0 + spread / 150.0)
 
-        // --- 拟合质量：最优点的平均单货架 log-lik（≤0），exp 回到 0..1 ---
+        // --- Fit quality: mean per-shelf log-lik of the best point (≤0), exp back to 0..1 ---
         let fitTerm = exp(Swift.max(Swift.min(norms[bestIdx], 0.0), -8.0))
-        // --- 证据量：匹配上的货架数 ---
+        // --- Amount of evidence: number of matched shelves ---
         let evidenceTerm = Swift.min(1.0, Double(matched[bestIdx]) / 3.0)
 
         let confidence = Swift.max(0.0, Swift.min(1.0,
             (0.5 * sharp + 0.3 * spreadTerm + 0.2 * fitTerm) * evidenceTerm))
-        // 置信度越低，1-sigma 半径越大；下限 30 cm（采集点本身的定位精度量级）
+        // Lower confidence → larger 1-sigma radius; floor 30 cm (the accuracy of the survey points themselves)
         let uncertaintyCm = Swift.max(spread, 30.0) * (1.0 + 1.5 * (1.0 - confidence))
 
         let cands: [(pointId: String, score: Double)] = order

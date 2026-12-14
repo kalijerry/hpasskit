@@ -1,32 +1,32 @@
 import Foundation
 
-/// 采集进度里每一小段（默认 1 m）的状态。
+/// State of each small piece (1 m by default) in survey progress.
 public enum CoverageState: UInt8 {
-    /// 还没采完。
+    /// Not surveyed yet.
     case none
-    /// 只走了一个方向：还要反方向再走一遍（`CoverageLinker` 本身不产生它，由调用方按单向记录叠加）。
+    /// Walked in one direction only: walk it once more the other way (`CoverageLinker` never produces this; callers overlay it from one-way records).
     case partial
-    /// 已采完，但还是孤立的一段：没有和别的已采路段通过交叉口连起来。
+    /// Surveyed, but still an isolated stretch: not connected to other surveyed stretches through a junction.
     case isolated
-    /// 已采完，并且已经和别的已采路段关联起来（共用一个交叉口 / T 形口，两边在路口附近都采过）。
+    /// Surveyed and linked to other surveyed stretches (sharing a crossing / T junction, surveyed near the junction on both sides).
     case linked
 }
 
-/// 判断已采集的通道段之间有没有「关联」起来。
+/// Decides whether surveyed aisle stretches are linked to each other.
 ///
-/// 做法：
-/// 1. 每条通道上连续采完的小段合成一个「段」；
-/// 2. 找出通道之间的路口（线段相交、或一条通道的端点落在另一条通道上，容差 `junctionTolCm`）；
-/// 3. 路口两边各自在 `reachCm` 范围内都有已采完的段，就把这两个段并成一组；
-/// 4. 一组里有两个及以上的段就是「已关联」，只有一个就是「孤立」。
+/// Method:
+/// 1. consecutive surveyed pieces on each aisle form a stretch;
+/// 2. find junctions between aisles (segments intersect, or one aisle's end point lies on another, tolerance `junctionTolCm`);
+/// 3. if both sides of a junction have surveyed stretches within `reachCm`, merge the two stretches into one group;
+/// 4. a group with two or more stretches is "linked", a single one is "isolated".
 ///
-/// 全场采完、全部连通之后，所有已采的段都会变成 `linked`。
+/// Once everything is surveyed and connected, all surveyed stretches become `linked`.
 public enum CoverageLinker {
 
     public static func link(crosses: [CrossSegment], done: [[Bool]], binCm: Double,
                             junctionTolCm: Double = 80, reachCm: Double = 150) -> [[CoverageState]] {
-        precondition(crosses.count == done.count, "done 的条数必须与通道数一致")
-        // 1. 段
+        precondition(crosses.count == done.count, "done must have one entry per aisle")
+        // 1. Stretches
         var runOfBin: [[Int]] = done.map { [Int](repeating: -1, count: $0.count) }
         var runs: [(corridor: Int, from: Int, to: Int)] = []
         for (i, bins) in done.enumerated() {
@@ -40,7 +40,7 @@ public enum CoverageLinker {
                 k = e + 1
             }
         }
-        // 并查集
+        // Union-find
         var parent = Array(0..<runs.count)
         func find(_ x: Int) -> Int {
             var r = x
@@ -51,7 +51,7 @@ public enum CoverageLinker {
         }
         func union(_ a: Int, _ b: Int) { let ra = find(a), rb = find(b); if ra != rb { parent[ra] = rb } }
 
-        /// 通道 i 上，离沿线位置 s（cm）reachCm 以内的已采段。
+        /// Surveyed stretches on aisle i within reachCm of along-aisle position s (cm).
         func runsNear(_ i: Int, _ s: Double) -> Set<Int> {
             let bins = done[i]
             guard !bins.isEmpty else { return [] }
@@ -63,7 +63,7 @@ public enum CoverageLinker {
             return out
         }
 
-        // 2~3. 路口
+        // 2–3. Junctions
         for i in 0..<crosses.count {
             for j in (i + 1)..<crosses.count {
                 guard let (si, sj) = junction(crosses[i], crosses[j], tol: junctionTolCm) else { continue }
@@ -72,7 +72,7 @@ public enum CoverageLinker {
             }
         }
 
-        // 4. 每组的段数
+        // 4. Stretches per group
         var groupSize: [Int: Int] = [:]
         for r in 0..<runs.count { groupSize[find(r), default: 0] += 1 }
         return done.enumerated().map { i, bins in
@@ -84,20 +84,20 @@ public enum CoverageLinker {
         }
     }
 
-    /// 两条通道的路口：返回路口分别在两条通道上的沿线位置（cm）。两线段最近距离大于容差时返回 nil。
+    /// Junction of two aisles: returns the along-aisle positions (cm) of the junction on each aisle. nil when the closest distance between the segments exceeds the tolerance.
     static func junction(_ a: CrossSegment, _ b: CrossSegment, tol: Double) -> (Double, Double)? {
         let d1 = Point2(a.b.x - a.a.x, a.b.y - a.a.y), d2 = Point2(b.b.x - b.a.x, b.b.y - b.a.y)
         let l1 = d1.length, l2 = d2.length
         guard l1 > 1, l2 > 1 else { return nil }
-        // 平行（或几乎平行）的通道不算相交
+        // Parallel (or nearly parallel) aisles do not intersect
         let cross = d1.cross(d2) / (l1 * l2)
         if abs(cross) < 0.05 { return nil }
-        // 两条无限直线的交点参数
+        // Intersection parameters of the two infinite lines
         let r = Point2(b.a.x - a.a.x, b.a.y - a.a.y)
         let denom = d1.cross(d2)
         let t = r.cross(d2) / denom          // a.a + t·d1
         let u = r.cross(d1) / denom          // b.a + u·d2
-        // 参数夹到线段内，再看夹完之后两点够不够近（容差内的 T 形口、端点相接都算）
+        // Clamp the parameters to the segments, then check the clamped points are close enough (T junctions within tolerance and touching ends count)
         let tc = min(max(t, 0), 1), uc = min(max(u, 0), 1)
         let pa = Point2(a.a.x + d1.x * tc, a.a.y + d1.y * tc)
         let pb = Point2(b.a.x + d2.x * uc, b.a.y + d2.y * uc)

@@ -1,97 +1,97 @@
 import Foundation
 
-/// 姿态 / 航向估计：Mahony 风格互补滤波，但只维护真正需要的两个自由度。
+/// Attitude / heading estimation: a Mahony-style complementary filter that maintains only the two degrees of freedom actually needed.
 ///
-/// 技术组成（均为公开发表的标准做法）：
-/// 1. **重力方向互补滤波**：维护「世界竖直向上」在机体系中的单位向量 `up`。
-///    陀螺预测用世界固定向量在旋转机体系中的运动学 `u̇ = −ω × u`；
-///    加速度计给出观测 `â`（本仓库约定：平放时 a ≈ (0,0,+9.81)，即加速度方向即世界向上），
-///    按增益 `kpGravity` 做一阶互补混合。等价于 Mahony 滤波限制在 roll/pitch 两个自由度上。
-/// 2. **倾斜补偿磁罗盘**：用 `up` 把磁场和「前向轴」都投影到水平面，
-///    两者在水平面内的有向夹角即罗盘方位角 ψ（正北起顺时针为正）。
-///    全部在机体系内闭式计算，不需要先知道偏航角，避免了循环依赖。
-/// 3. **偏航角互补滤波**：θ̇ = ω·up（角速度的竖直分量）积分，叠加向磁罗盘目标值的慢速牵引。
-/// 4. **静止期陀螺零偏估计**：静止判据成立时对原始陀螺做慢 EMA。
+/// Components (all standard published methods):
+/// 1. **Gravity direction complementary filter**: maintains the unit vector `up` of "world vertical up" in the body frame.
+///    Gyro prediction uses the kinematics of a world-fixed vector in a rotating body frame, `u̇ = −ω × u`;
+///    the accelerometer gives the observation `â` (convention in this repo: lying flat a ≈ (0,0,+9.81), i.e. the acceleration direction is world up),
+///    blended first-order with gain `kpGravity`. Equivalent to a Mahony filter restricted to the roll/pitch degrees of freedom.
+/// 2. **Tilt-compensated magnetic compass**: `up` projects both the field and the "forward axis" onto the horizontal plane,
+///    and their signed angle in that plane is the compass bearing ψ (clockwise from north positive).
+///    Everything is computed in closed form in the body frame, without knowing yaw first, avoiding a circular dependency.
+/// 3. **Yaw complementary filter**: integrate θ̇ = ω·up (the vertical component of angular rate), plus a slow pull towards the compass target.
+/// 4. **Gyro bias estimation while still**: slow EMA of the raw gyro while the stillness criterion holds.
 ///
-/// 为什么不用四元数 Madgwick：这里只需要「重力方向 + 偏航」，
-/// 这个分解形式让偏航修正天然只作用在偏航上（磁干扰不会污染 roll/pitch），而且数值上更难写错。
+/// Why not quaternion Madgwick: only "gravity direction + yaw" is needed here;
+/// this decomposition makes yaw corrections act only on yaw (magnetic interference cannot pollute roll/pitch), and it is numerically harder to get wrong.
 ///
-/// 线程约定：非线程安全，由 FusionEngine 在同一串行队列上驱动。
+/// Threading: not thread-safe; driven by FusionEngine on its serial queue.
 final class FusionAttitudeFilter {
 
-    // MARK: - 可调常量（每个都注明取值理由）
+    // MARK: - Tunable constants (each with the reason for its value)
 
-    /// 重力方向互补滤波增益（1/s）。1.0 → 时间常数约 1 s：
-    /// 快到能跟上手持姿态变化，慢到能平掉单步落地冲击（冲击持续约 0.1 s）。
+    /// Gravity direction complementary filter gain (1/s). 1.0 → time constant about 1 s:
+    /// fast enough to follow handheld pose changes, slow enough to smooth single-step impacts (about 0.1 s each).
     private let kpGravity: Double = 1.0
-    /// 加速度模长相对 g 的允许偏差。超过 25% 说明处于明显动态加速，
-    /// 此时加速度不再近似重力方向，跳过修正（经典 "accelerometer gating"）。
+    /// Allowed deviation of acceleration magnitude from g. Beyond 25% there is clear dynamic acceleration,
+    /// the acceleration no longer approximates the gravity direction, and the correction is skipped (classic "accelerometer gating").
     private let accelGateRel: Double = 0.25
 
-    /// 磁航向互补滤波增益（1/s）。0.1 → 时间常数 10 s：
-    /// 慢到店内铁货架造成的局部畸变（通常持续 1–3 s）带不偏航向，
-    /// 快到能压住 MEMS 陀螺 ~1°/s 的残余漂移（平衡误差 ≈ 漂移率 × 10 s）。
+    /// Magnetic heading complementary filter gain (1/s). 0.1 → time constant 10 s:
+    /// slow enough that local distortions from steel shelves in a store (typically 1–3 s) do not bias heading,
+    /// fast enough to hold down the ~1°/s residual drift of a MEMS gyro (equilibrium error ≈ drift rate × 10 s).
     private let kpMag: Double = 0.1
-    /// 转弯期间的磁航向增益（1/s）。转弯时磁场读数相位滞后 + 形变最大，几乎只信陀螺。
+    /// Magnetic heading gain while turning (1/s). Turning has the most field phase lag + distortion; trust almost only the gyro.
     private let kpMagTurning: Double = 0.005
-    /// 「正在转弯」的竖直角速度阈值（rad/s）≈ 20°/s。正常直行时竖直角速度通常 < 10°/s。
+    /// Vertical angular rate threshold for "turning" (rad/s) ≈ 20°/s. Walking straight is usually < 10°/s.
     private let turnRateThresh: Double = 0.35
 
-    /// 磁场模长可信区间（µT）。地球磁场 25–65 µT，上界放到 70 留余量；
-    /// 越界即判为硬铁/强干扰（金属货架、电机、磁扣），直接丢弃该次磁观测。
+    /// Trustworthy field magnitude range (µT). The Earth field is 25–65 µT; the upper bound is 70 for margin;
+    /// out of range means hard iron / strong interference (metal shelves, motors, magnetic clasps), and that magnetic observation is dropped.
     private let magMinUT: Double = 25.0
     private let magMaxUT: Double = 70.0
-    /// 磁场水平分量下限（µT）。太小说明接近「磁场竖直」的奇异姿态，方位角无意义。
+    /// Minimum horizontal field component (µT). Too small means a near-singular "vertical field" pose where bearing is meaningless.
     private let magHorizMinUT: Double = 2.0
 
-    /// 前向轴水平投影模长下限。低于此值该轴接近竖直，方位角无意义。
+    /// Minimum horizontal projection of the forward axis. Below it the axis is near vertical and bearing is meaningless.
     private let forwardHorizMin: Double = 0.2
-    /// 机体 +y 轴与竖直方向夹角小于 30°（|y·up| > cos30° = 0.866）时，
-    /// 改用 −z（屏幕法线的反向）作为前向轴 —— 对应「竖持手机」的姿态。
+    /// When the body +y axis is within 30° of vertical (|y·up| > cos30° = 0.866),
+    /// use −z (opposite of the screen normal) as the forward axis instead: the "phone held upright" pose.
     private let uprightDot: Double = 0.866
 
-    /// 初始航向估计窗口（样本数）。50 Hz 下 20 个样本 = 0.4 s，
-    /// 足够平掉磁计噪声，又不至于让用户等太久才出第一帧定位。
+    /// Initial heading estimation window (samples). 20 samples at 50 Hz = 0.4 s,
+    /// enough to smooth magnetometer noise without making the user wait long for the first fix.
     private let initSamples: Int = 20
-    /// 初始化超时（样本数）。150 ≈ 3 s；磁场一直不可信就用兜底航向，避免永远不初始化。
+    /// Initialization timeout (samples). 150 ≈ 3 s; if the field is never trustworthy use the fallback heading rather than never initializing.
     private let initTimeoutSamples: Int = 150
 
-    /// 静止判据：|a| 与 g 的偏差上限（m/s²）和陀螺模长上限（rad/s）。
-    /// 0.35 / 0.08 是手持静置时的典型噪声上包络。
+    /// Stillness criterion: maximum deviation of |a| from g (m/s²) and maximum gyro magnitude (rad/s).
+    /// 0.35 / 0.08 is the typical upper noise envelope held still in hand.
     private let stillAccelTol: Double = 0.35
     private let stillGyroTol: Double = 0.08
-    /// 连续满足静止判据的样本数（25 = 0.5 s）才开始更新零偏，避免步间短暂静止被误用。
+    /// Consecutive samples meeting the stillness criterion (25 = 0.5 s) before bias updates start, so brief pauses between steps are not misused.
     private let stillSamplesForBias: Int = 25
-    /// 零偏 EMA 系数。0.02 @50 Hz → 时间常数 1 s（在已经确认静止的前提下可以快一些）。
+    /// Bias EMA coefficient. 0.02 @50 Hz → time constant 1 s (can be faster once stillness is confirmed).
     private let biasBeta: Double = 0.02
 
-    // MARK: - 状态
+    // MARK: - State
 
-    /// 世界竖直向上方向在机体系中的单位向量。
+    /// Unit vector of world vertical up in the body frame.
     private(set) var up = FusionVec3(0, 0, 1)
-    /// 陀螺零偏（rad/s，机体系）。
+    /// Gyro bias (rad/s, body frame).
     private(set) var gyroBias = FusionVec3.zero
-    /// 地图航向（rad，[0, 2π)，0 = 地图 +y）。
+    /// Map heading (rad, [0, 2π), 0 = map +y).
     private(set) var theta: Double = 0
-    /// 航向是否已经完成绝对初始化。
+    /// Whether heading has completed absolute initialization.
     private(set) var headingReady: Bool = false
-    /// 最近一次的竖直角速度（rad/s，逆时针为正）。
+    /// Latest vertical angular rate (rad/s, counter-clockwise positive).
     private(set) var omegaUp: Double = 0
-    /// 最近一次的磁罗盘方位角（rad）；不可用时为 nil。
+    /// Latest compass bearing (rad); nil when unavailable.
     private(set) var lastMagBearing: Double?
 
     private var hasUp = false
     private var usingYForward = true
     private var sampleCount = 0
     private var stillCount = 0
-    /// 初始化窗口里对 ψ 的单位向量累加（避免 ±π 处的环绕问题）。
+    /// Sum of unit vectors of ψ over the initialization window (avoids wrap-around at ±π).
     private var initCos: Double = 0
     private var initSin: Double = 0
     private var initCount = 0
 
-    // MARK: - 接口
+    // MARK: - Interface
 
-    /// 由调用方直接给定航向（setInitialPosition 带 headingRad 时），立即视为已初始化。
+    /// Heading given directly by the caller (setInitialPosition with headingRad); immediately counts as initialized.
     func setHeading(_ h: Double) {
         theta = FusionMath.wrapTwoPi(h)
         headingReady = true
@@ -113,19 +113,19 @@ final class FusionAttitudeFilter {
         initCount = 0
     }
 
-    /// 当前的前向轴（机体系）：+y，或竖持时的 −z（屏幕法线反向）。
+    /// Current forward axis (body frame): +y, or −z (opposite of the screen normal) when upright.
     var forwardAxis: FusionVec3 { usingYForward ? FusionVec3(0, 1, 0) : FusionVec3(0, 0, -1) }
-    /// 最近一次 update 是否用了样本自带的重力列（格式 v4）当「向上」。
+    /// Whether the latest update used the sample's gravity columns (format v4) as "up".
     private(set) var usedSampleGravity = false
 
-    /// 推进一个样本。
+    /// Advances one sample.
     /// - Parameters:
-    ///   - dt: 距上一样本的时间（s），已由调用方限幅。
-    ///   - declinationRad: 地图 +y 轴的磁罗盘方位角（rad）。
-    ///   - fallbackHeading: 磁场长期不可信时的兜底航向（rad）；nil 则用 0。
-    ///   - useMagnetic: false 时航向只靠陀螺积分，罗盘只用于「尚未初始化」时的自动初始化。
-    ///   - useSampleGravity: 样本带重力列 / 四元数（格式 v4）时直接用它当「向上」（陀螺辅助，摆臂时比加速度互补滤波稳）；
-    ///     没有就照旧互补滤波。偏航照旧只由陀螺竖直分量积分。
+    ///   - dt: time since the previous sample (s), already clamped by the caller.
+    ///   - declinationRad: compass bearing of map +y (rad).
+    ///   - fallbackHeading: fallback heading (rad) when the field stays untrustworthy; 0 when nil.
+    ///   - useMagnetic: with false, heading relies only on gyro integration, and the compass is only used for automatic initialization "not yet initialized".
+    ///   - useSampleGravity: use the sample's gravity columns / quaternion (format v4) as "up" directly (gyro-aided, steadier than the acceleration complementary filter when swinging);
+    ///     otherwise the complementary filter as before. Yaw is still integrated only from the vertical gyro component.
     func update(sample s: IMUSample, dt: Double, declinationRad: Double, fallbackHeading: Double?,
                 useMagnetic: Bool = true, useSampleGravity: Bool = false) {
         let a = FusionVec3(s.ax, s.ay, s.az)
@@ -140,7 +140,7 @@ final class FusionAttitudeFilter {
             hasUp = true
         }
 
-        // --- 1) 静止期陀螺零偏估计 ---
+        // --- 1) Gyro bias estimation while still ---
         let stationary = abs(aNorm - FusionMath.gravity) < stillAccelTol && gRaw.norm < stillGyroTol
         stillCount = stationary ? stillCount + 1 : 0
         if stillCount >= stillSamplesForBias {
@@ -148,16 +148,16 @@ final class FusionAttitudeFilter {
         }
         let w = gRaw - gyroBias
 
-        // --- 2) 重力方向：样本自带（陀螺辅助）直接用；否则互补滤波 ---
+        // --- 2) Gravity direction: use the sample's own (gyro-aided) directly; otherwise complementary filter ---
         if let su = sampleUp {
             up = su
             usedSampleGravity = true
         } else {
             usedSampleGravity = false
-            // 陀螺预测：世界固定向量在机体系中 u̇ = −ω × u
+            // Gyro prediction: world-fixed vector in the body frame u̇ = −ω × u
             var u = up - w.cross(up) * dt
             u = u.norm > 1e-9 ? u.normalized : up
-            // 加速度修正（带动态门限）
+            // Acceleration correction (with dynamic gating)
             if aNorm > 1e-6 && abs(aNorm - FusionMath.gravity) / FusionMath.gravity < accelGateRel {
                 let gain = min(kpGravity * dt, 0.5)
                 let mixed = u * (1.0 - gain) + a.normalized * gain
@@ -166,27 +166,27 @@ final class FusionAttitudeFilter {
             up = u
         }
 
-        // --- 3) 前向轴选择（姿态自适应）---
+        // --- 3) Forward axis selection (pose-adaptive) ---
         let yAxis = FusionVec3(0, 1, 0)
         let zBack = FusionVec3(0, 0, -1)
         let wantY = abs(yAxis.dot(up)) < uprightDot
         if wantY != usingYForward {
-            // 切换前向轴会带来一个确定的方位角跳变，用几何关系精确补偿，不依赖磁场。
+            // Switching the forward axis causes a deterministic bearing jump; compensate exactly from geometry, without relying on the field.
             let oldH = horizontalPart(usingYForward ? yAxis : zBack)
             let newH = horizontalPart(wantY ? yAxis : zBack)
             if oldH.norm > forwardHorizMin && newH.norm > forwardHorizMin {
-                // oldH → newH 绕 up 的逆时针夹角；θ 以逆时针为正，直接相加。
+                // Counter-clockwise angle oldH → newH about up; θ is counter-clockwise positive, so add it directly.
                 theta = FusionMath.wrapTwoPi(theta + atan2(oldH.cross(newH).dot(up), oldH.dot(newH)))
             }
             usingYForward = wantY
         }
         let forward = usingYForward ? yAxis : zBack
 
-        // --- 4) 偏航角：陀螺竖直分量积分 ---
+        // --- 4) Yaw: integrate the vertical gyro component ---
         omegaUp = w.dot(up)
         theta = FusionMath.wrapTwoPi(theta + omegaUp * dt)
 
-        // --- 5) 倾斜补偿磁罗盘修正 ---
+        // --- 5) Tilt-compensated compass correction ---
         let psi = magneticBearing(m: m, forward: forward)
         lastMagBearing = psi
         if let psi = psi {
@@ -210,21 +210,21 @@ final class FusionAttitudeFilter {
         }
 
         if !headingReady && sampleCount >= initTimeoutSamples {
-            // 磁场长期不可信：退化为「相对航向」，绝对基准由调用方兜底。
+            // Field untrustworthy for a long time: degrade to "relative heading"; the caller provides the absolute reference.
             theta = FusionMath.wrapTwoPi(fallbackHeading ?? 0)
             headingReady = true
         }
     }
 
-    // MARK: - 内部
+    // MARK: - Internals
 
-    /// 把机体系向量去掉竖直分量（投影到水平面），结果仍在机体系中表示。
+    /// Removes the vertical component of a body-frame vector (projects onto the horizontal plane), still expressed in the body frame.
     private func horizontalPart(_ v: FusionVec3) -> FusionVec3 {
         v - up * v.dot(up)
     }
 
-    /// 倾斜补偿罗盘方位角 ψ：前向轴相对磁北的夹角，正北起**顺时针**为正。
-    /// 不可信（硬铁/干扰/奇异姿态）时返回 nil。
+    /// Tilt-compensated compass bearing ψ: angle of the forward axis from magnetic north, **clockwise** from north positive.
+    /// nil when untrustworthy (hard iron / interference / singular pose).
     private func magneticBearing(m: FusionVec3, forward: FusionVec3) -> Double? {
         let mn = m.norm
         guard mn >= magMinUT && mn <= magMaxUT else { return nil }
@@ -232,7 +232,7 @@ final class FusionAttitudeFilter {
         guard mh.norm > magHorizMinUT else { return nil }
         let fh = horizontalPart(forward)
         guard fh.norm > forwardHorizMin else { return nil }
-        // mh → fh 绕 up 的逆时针夹角；罗盘方位角顺时针为正，取反。
+        // Counter-clockwise angle mh → fh about up; compass bearing is clockwise positive, so negate.
         let ccw = atan2(mh.cross(fh).dot(up), mh.dot(fh))
         guard ccw.isFinite else { return nil }
         return -ccw

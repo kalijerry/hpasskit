@@ -11,11 +11,11 @@ final class WorldMapTests: XCTestCase {
         let back = try XCTUnwrap(WorldMapSidecar.decode(d))
         XCTAssertEqual(back, s)
         XCTAssertTrue(back.isCompatible(with: align))
-        // 同一个映射换一个锚点写法：仍然兼容
+        // The same mapping written with another anchor: still compatible
         let a2 = Point2(300, -150)
         let alt = MapARTransform(pRef: align.toMap(a2), aRef: a2, phi: align.phi)
         XCTAssertTrue(back.isCompatible(with: alt))
-        // 旋转差约 2° / 平移差 20 cm：不兼容
+        // About 2° rotation / 20 cm translation apart: not compatible
         XCTAssertFalse(back.isCompatible(with: MapARTransform(pRef: align.pRef, aRef: align.aRef, phi: align.phi + 0.035)))
         XCTAssertFalse(back.isCompatible(with: MapARTransform(pRef: Point2(140, 80), aRef: align.aRef, phi: align.phi)))
     }
@@ -36,7 +36,7 @@ final class WorldMapTests: XCTestCase {
 
     func testPolicy() {
         XCTAssertEqual(WorldMapPolicy.decide(input()), .refresh)
-        // 没认出房间：绝不刷新；本机这份没传过就原样上传一次，传过了就跳过
+        // Room not recognised: never refresh; upload this phone's copy once if never uploaded, otherwise skip
         if case .uploadStored = WorldMapPolicy.decide(input { $0.relocalized = false }) {} else { XCTFail() }
         if case .skip = WorldMapPolicy.decide(input { $0.relocalized = false; $0.storedUploaded = true }) {} else { XCTFail() }
         let edits: [(inout WorldMapPolicy.Input) -> Void] = [
@@ -44,9 +44,9 @@ final class WorldMapTests: XCTestCase {
             { $0.durationSec = 5 }, { $0.loadedStored = false }, { $0.relocalized = false },
         ]
         for e in edits { XCTAssertNotEqual(WorldMapPolicy.decide(input(e)), .refresh) }
-        XCTAssertEqual(WorldMapPolicy.decide(input { $0.isRoom = false }), .skip(reason: "不是房间地图"))
-        XCTAssertEqual(WorldMapPolicy.decide(input { $0.hasStored = false }), .skip(reason: "本机没有视觉特征地图"))
-        XCTAssertEqual(WorldMapPolicy.decide(input { $0.hasAlign = false }), .skip(reason: "地图没有 AR 对齐信息"))
+        XCTAssertEqual(WorldMapPolicy.decide(input { $0.isRoom = false }), .skip(reason: "Not a room map"))
+        XCTAssertEqual(WorldMapPolicy.decide(input { $0.hasStored = false }), .skip(reason: "No visual feature map on this phone"))
+        XCTAssertEqual(WorldMapPolicy.decide(input { $0.hasAlign = false }), .skip(reason: "Map has no AR alignment"))
     }
 
     func testInsideAndSize() {
@@ -58,9 +58,9 @@ final class WorldMapTests: XCTestCase {
     }
 
     func testPackageCarriesWorldMap() throws {
-        try XCTSkipUnless(MapPackage.compressionAvailable, "地图包压缩只在苹果平台和 Linux 可用")
+        try XCTSkipUnless(MapPackage.compressionAvailable, "map package compression is only available on Apple platforms and Linux")
         let wm = Data((0..<5000).map { UInt8(truncatingIfNeeded: $0 &* 31) })
-        let meta = MapPackage.Meta(id: "room_x", name: "办公室", kind: "room", version: 1)
+        let meta = MapPackage.Meta(id: "room_x", name: "Office", kind: "room", version: 1)
         let pkg = try MapPackage.encode(meta: meta, mapJSON: Data("{}".utf8), field: nil, ble: nil, worldMap: wm,
                                         paint: Data([9]), tagCSV: nil, direction: Data([7]))
         let c = try MapPackage.decode(pkg)

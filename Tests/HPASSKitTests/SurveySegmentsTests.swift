@@ -2,12 +2,12 @@ import XCTest
 @testable import HPASSKit
 
 final class SurveySegmentsTests: XCTestCase {
-    /// 合成磁场：|B| 和 Bz 在 1～2 m 尺度上变化（同 SessionRegistrationTests）
+    /// Synthetic field: |B| and Bz vary on a 1–2 m scale (same as SessionRegistrationTests)
     private func field(_ p: Point2) -> (t: Double, v: Double) {
         (45 + 6 * sin(p.x / 70) + 5 * cos(p.y / 55) + 3 * sin((p.x - p.y) / 90), 30 + 4 * cos(p.x / 60 + p.y / 110))
     }
 
-    /// 一个 L 形：向右 12 m，再向下 8 m（10 Hz，1 m/s）
+    /// An L: 12 m right, then 8 m down (10 Hz, 1 m/s)
     private func lTrack(t0: Int64 = 0) -> [(tMs: Int64, p: Point2)] {
         var out: [(tMs: Int64, p: Point2)] = []
         var t = t0
@@ -40,7 +40,7 @@ final class SurveySegmentsTests: XCTestCase {
         }, deleted: false)
     }
 
-    private var corridor: [Point2] { (0...60).map { Point2(300 + Double($0) * 25, 500) } }   // 15 m，25 cm 一个
+    private var corridor: [Point2] { (0...60).map { Point2(300 + Double($0) * 25, 500) } }   // 15 m, one every 25 cm
 
     func testLonePathIsGrayAndConsistentPairIsGreen() {
         let one = SurveySegments.consistency([piece("a", corridor)])
@@ -50,12 +50,12 @@ final class SurveySegmentsTests: XCTestCase {
     }
 
     func testMisplacedSecondPathTurnsBothNonGreenAndThirdPathSingsOutCulprit() {
-        // 第二遍画偏了 1.5 m（沿走廊方向）：两遍都对不上
+        // The second pass is drawn 1.5 m off (along the corridor): the two passes disagree
         let a = piece("a", corridor, noise: 0.3, seed: 1)
         let bad = piece("b", corridor, shift: Point2(150, 0), noise: 0.3, seed: 2)
         let two = SurveySegments.consistency([a, bad])
         XCTAssertTrue(two.allSatisfy { $0.grade == .red || $0.grade == .yellow }, "\(two)")
-        // 第三遍和 a 一致：a、c 回到绿，b 留红，并建议往回挪约 1.5 m
+        // A third pass agrees with a: a, c back to green, b stays red, with a suggestion to move it back about 1.5 m
         let c = piece("c", corridor, noise: 0.3, seed: 3)
         let three = SurveySegments.consistency([a, bad, c])
         XCTAssertEqual(three[0].grade, .green, "\(three[0])")
@@ -72,12 +72,12 @@ final class SurveySegmentsTests: XCTestCase {
         let r = SurveySegments.consistency([a, b])
         XCTAssertEqual(r[0].likelyWrong, false, "\(r[0])")
         XCTAssertEqual(r[1].likelyWrong, true, "\(r[1])")
-        b.driftM = 6   // 差不到 5 m：分不出
+        b.driftM = 6   // less than 5 m apart: indistinguishable
         XCTAssertNil(SurveySegments.consistency([a, b])[1].likelyWrong)
     }
 
     func testFlatFieldOverlapIsGrayNotGreen() {
-        // 磁场几乎平（只有很缓的坡）：两遍读数对得上，但挪 75 cm 也照样对得上，验证不了 → 灰（flat），不给绿
+        // Nearly flat field (only a gentle slope): two passes agree, but shifting 75 cm agrees just as well, unverifiable → gray (flat), not green
         func flat(_ id: String, seed: UInt64) -> SurveySegments.Piece {
             var g = SplitMix(seed)
             return .init(id: id, session: id, samples: corridor.map { p in (p, 45 + 0.002 * p.x + 0.3 * g.gauss(), 30 + 0.3 * g.gauss()) }, deleted: false)
@@ -85,9 +85,9 @@ final class SurveySegmentsTests: XCTestCase {
         let r = SurveySegments.consistency([flat("a", seed: 1), flat("b", seed: 2)])
         XCTAssertEqual(r.map(\.grade), [.gray, .gray], "\(r)")
         XCTAssertEqual(r[0].flat, true)
-        XCTAssertNotNil(r[0].residualUT, "有重叠、有残差，只是验证不了")
+        XCTAssertNotNil(r[0].residualUT, "there is overlap and a residual, it just cannot be verified")
         XCTAssertEqual(r[0].verifiableM ?? -1, 0, accuracy: 0.01)
-        // 有起伏的磁场：同样两遍是绿，而且能验证的重叠就是整段
+        // Undulating field: the same two passes are green, and the verifiable overlap is the whole segment
         let ok = SurveySegments.consistency([piece("a", corridor, noise: 0.3, seed: 1), piece("b", corridor, noise: 0.3, seed: 2)])
         XCTAssertEqual(ok.map(\.grade), [.green, .green], "\(ok)")
         XCTAssertNil(ok[0].flat)
@@ -95,7 +95,7 @@ final class SurveySegmentsTests: XCTestCase {
     }
 
     func testSuggestionWithheldWhenBestFitIsAmbiguous() {
-        // 沿走廊 1 m 一个周期的磁场：挪 1.5 m 的那遍对不上（反相），但往回挪 0.5 m、1.5 m 都一样好 → 不给挪动建议
+        // A field with a 1 m period along the corridor: the pass shifted 1.5 m disagrees (anti-phase), but shifting back 0.5 m or 1.5 m is equally good → no shift suggestion
         func periodic(_ id: String, shift: Double, seed: UInt64) -> SurveySegments.Piece {
             var g = SplitMix(seed)
             return .init(id: id, session: id, samples: corridor.map { p in
@@ -104,14 +104,14 @@ final class SurveySegmentsTests: XCTestCase {
         }
         let r = SurveySegments.consistency([periodic("a", shift: 0, seed: 1), periodic("b", shift: 150, seed: 2), periodic("c", shift: 0, seed: 3)])
         XCTAssertTrue(r[1].grade == .red || r[1].grade == .yellow, "\(r[1])")
-        XCTAssertNil(r[1].suggestDx, "最低点不唯一，不该建议：\(r[1])")
+        XCTAssertNil(r[1].suggestDx, "minimum not unique, no suggestion expected: \(r[1])")
     }
 
     func testDeletedPieceIsNotAReference() {
         var bad = piece("b", corridor, shift: Point2(150, 0))
         bad.deleted = true
         let r = SurveySegments.consistency([piece("a", corridor), bad])
-        XCTAssertEqual(r[0].grade, .gray, "删掉的段不能当参考")
+        XCTAssertEqual(r[0].grade, .gray, "deleted segments cannot serve as reference")
     }
 
     func testEditApplyAndInverse() {
@@ -123,14 +123,14 @@ final class SurveySegmentsTests: XCTestCase {
         let se = set.session("s")!
         XCTAssertNotNil(se.pinned(5)); XCTAssertNil(se.pinned(25)); XCTAssertTrue(se.deleted(25)); XCTAssertFalse(se.deleted(5))
         XCTAssertNil(set.session("other"))
-        // 看板存的格式：没有 version、没转过的段没有 rotDeg
+        // The dashboard's stored format: no version, unrotated segments have no rotDeg
         let j = #"{"edits":[{"session":"s","t0Ms":1,"t1Ms":9,"dx":5,"dy":6},{"session":"s","t0Ms":10,"t1Ms":20,"deleted":true}]}"#
         let d = try! SurveySegments.EditSet.load(Data(j.utf8))
         XCTAssertEqual(d.edits.count, 2); XCTAssertEqual(d.edits[0].rotDeg, 0); XCTAssertTrue(d.edits[1].isDeleted)
     }
 }
 
-/// 可复现的随机数（测试用）
+/// Reproducible random numbers (for tests)
 private struct SplitMix {
     var s: UInt64
     init(_ seed: UInt64) { s = seed }

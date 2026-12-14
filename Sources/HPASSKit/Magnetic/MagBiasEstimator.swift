@@ -274,7 +274,7 @@ public final class MagBiasEstimator {
         let pts = bins.values.flatMap { $0 }
         guard pts.count >= 60 else { return }
         guard let r = HardIronFit.sphere(pts) else { return }
-        // 朝向覆盖不够时球心不可信：每个轴向上的跨度都要明显大于噪声
+        // Without enough orientation coverage the sphere centre is not trustworthy: the span along every axis must be clearly larger than the noise
         let span = { (k: KeyPath<(Double, Double, Double), Double>) -> Double in
             let v = pts.map { $0[keyPath: k] }
             return (v.max() ?? 0) - (v.min() ?? 0)

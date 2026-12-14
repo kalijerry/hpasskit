@@ -1,17 +1,17 @@
 import Foundation
 
-/// 平面地图（cm，+x 向右、+y 向下）↔ WGS84 经纬度。
+/// Flat map (cm, +x right, +y down) ↔ WGS84 latitude / longitude.
 ///
-/// 和 `tools/venue/imdf_convert.py` 输出的 `geoRef` 同一格式，多一个旋转角 `rotationDeg`：
+/// Same format as the `geoRef` output by `tools/venue/imdf_convert.py`, plus a rotation angle `rotationDeg`:
 ///
-///     dx, dy = (x − marginCm) / 100, (y − marginCm) / 100        // 米
-///     e = dx·cos r − dy·sin r                                     // 向东
-///     s = dx·sin r + dy·cos r                                     // 向南
+///     dx, dy = (x − marginCm) / 100, (y − marginCm) / 100        // metres
+///     e = dx·cos r − dy·sin r                                     // east
+///     s = dx·sin r + dy·cos r                                     // south
 ///     lon = lon0 + e / mPerDegLon,  lat = lat0 − s / mPerDegLat
 ///
-/// r = rotationDeg：地图 +x 轴的方位角是 90° + r（从正北顺时针）；r = 0 时地图「上」是正北。
-/// (lon0, lat0) 是地图点 (marginCm, marginCm) 的经纬度。等距圆柱近似，几百米的场馆误差厘米级。
-/// Python 版 `tools/venue/georef.py`、网页版 `web/map-editor.html` 用同一套公式。
+/// r = rotationDeg: the bearing of map +x is 90° + r (clockwise from true north); with r = 0 map "up" is true north.
+/// (lon0, lat0) is the latitude / longitude of map point (marginCm, marginCm). Equirectangular approximation; centimetre error for venues a few hundred metres across.
+/// The Python version `tools/venue/georef.py` and the web version `web/map-editor.html` use the same formulas.
 public struct GeoRef: Equatable {
     public static let earthRadius = 6378137.0
     public static let metersPerDegLat = Double.pi * earthRadius / 180
@@ -72,11 +72,11 @@ public struct GeoRef: Equatable {
         return d
     }
 
-    /// 入口处记一次 GPS + 真北朝向，算出 geoRef。
+    /// Record GPS + true-north heading once at the entrance and compute geoRef.
     /// - Parameters:
-    ///   - mapPoint: 记录时手机在地图上的位置（cm）
-    ///   - trueHeadingDeg: 手机朝向的方位角（CLHeading.trueHeading，从正北顺时针）
-    ///   - mapDirectionDeg: 同一时刻手机朝向在地图里的方向角 atan2(dy, dx)（度，y 向下）
+    ///   - mapPoint: the phone's map position when recording (cm)
+    ///   - trueHeadingDeg: bearing the phone faces (CLHeading.trueHeading, clockwise from true north)
+    ///   - mapDirectionDeg: direction the phone faces in the map at the same moment, atan2(dy, dx) (degrees, y down)
     public static func fromAnchor(mapPoint: Point2, lon: Double, lat: Double, trueHeadingDeg: Double,
                                   mapDirectionDeg: Double, marginCm: Double) -> GeoRef {
         var g = GeoRef(lon0: 0, lat0: 0, marginCm: marginCm,
@@ -87,8 +87,8 @@ public struct GeoRef: Equatable {
         return g
     }
 
-    /// 两点对准：地图点 p1、p2（cm）分别对应经纬度 ll1、ll2。只解旋转 + 平移；
-    /// 返回的 scale = 经纬度距离 / 地图距离，偏离 1 太多说明点选错了。两点重合返回 nil。
+    /// Two-point alignment: map points p1, p2 (cm) correspond to lat/lon ll1, ll2. Solves rotation + translation only;
+    /// the returned scale = geographic distance / map distance; far from 1 means the points were picked wrong. Returns nil when the points coincide.
     public static func fromTwoPoints(_ p1: Point2, _ ll1: (lon: Double, lat: Double),
                                      _ p2: Point2, _ ll2: (lon: Double, lat: Double),
                                      marginCm: Double) -> (geoRef: GeoRef, scale: Double)? {

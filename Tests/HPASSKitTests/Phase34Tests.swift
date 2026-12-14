@@ -14,7 +14,7 @@ final class Phase34Tests: XCTestCase {
         return b.build()
     }
 
-    /// 变化检测：没变时不报；一段磁场整体偏 6 µT，只标出那一段
+    /// Change detection: nothing reported when unchanged; a stretch whose field shifts by 6 µT is the only one flagged
     func testChangeDetection() {
         let f = field()
         for shift in [0.0, 6.0] {
@@ -34,7 +34,7 @@ final class Phase34Tests: XCTestCase {
         }
     }
 
-    /// 高斯过程补空格：两段数据中间空出来的地方，值落在两边之间、不确定度比有数据的格子大
+    /// Gaussian-process gap filling: the gap between two data stretches gets values between the two sides and more uncertainty than cells with data
     func testGPFill() {
         let b = MagneticFieldBuilder(widthCm: 1000, heightCm: 200, cellCm: 50)
         b.fillMethod = .gp
@@ -47,7 +47,7 @@ final class Phase34Tests: XCTestCase {
         XCTAssertGreaterThan(gap.sigma.total, f.sample(at: Point2(125, 125))!.sigma.total)
     }
 
-    /// 定位器被外部判「不在采集区域」时不收敛
+    /// The localizer does not converge while told externally that it is outside the surveyed area
     func testConvergenceBlocked() {
         let f = field()
         let loc = MagneticLocalizer(field: f, walkable: nil)

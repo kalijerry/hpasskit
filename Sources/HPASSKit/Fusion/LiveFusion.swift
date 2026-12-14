@@ -1,19 +1,19 @@
 import Foundation
 
-/// App 实时定位页（MagneticEngine.makeFusion）和离线评估（SessionEvaluator 的 `.pdrIMU`、hpass-replay）共用的
-/// 惯导引擎配置：两边改的是同一份代码，评估量到的就是 App 的计步推算。
+/// Inertial engine configuration shared by the App's live positioning screen (MagneticEngine.makeFusion) and offline evaluation (SessionEvaluator `.pdrIMU`, hpass-replay):
+/// both sides change the same code, so what evaluation measures is the App's step dead reckoning.
 public extension FusionConfig {
     /// - Parameters:
-    ///   - hasCorridors: 场地有通道时惯导位置被限制在通道里（与蓝牙定位页一致）。**惯导输出只当增量送粒子滤波时不要打开**：
-    ///     冷启动 / 起步朝向未知时惯导的绝对位置和航向是随便给的，按它投影到通道会把增量剪掉或冻住（粒子滤波自己有墙）
-    ///   - compass: 用磁罗盘持续修正航向。App 默认关（页面开关 `useCompassHeading`），只有冷启动且地图设了朝向时开；
-    ///     室内磁干扰大，评估也按关来跑
-    ///   - stepLengthScale: 步长整体缩放（App 用计步器距离校正后的值；评估用 1）
-    ///   - declinationDeg: 地图 +y 相对磁北的方位角（只有罗盘开着时有用）
-    ///   - carryMotion: 携带无关的运动模型（携带模式分类、分模式 K / 航向噪声、摆臂 / 口袋步幅平均、自适应计步，
-    ///     见 docs/carry-motion.md）。粒子滤波那边要同时打开 `MagneticConfig.carryModeAdaptive` 并把 `onCarryEvent` 接到
+    ///   - hasCorridors: when the venue has aisles, the inertial position is confined to them (same as the Bluetooth positioning screen). **Do not enable when inertial output is only fed to the particle filter as increments**:
+    ///     at cold start / with unknown initial heading the inertial absolute position and heading are arbitrary, and projecting onto aisles would clip or freeze the increments (the particle filter has its own walls)
+    ///   - compass: continuously correct heading with the magnetic compass. Off by default in the App (screen toggle `useCompassHeading`); on only at cold start when the map has an orientation;
+    ///     indoor magnetic interference is strong, so evaluation also runs with it off
+    ///   - stepLengthScale: overall step length scale (the App uses the value corrected by pedometer distance; evaluation uses 1)
+    ///   - declinationDeg: bearing of map +y relative to magnetic north (only matters with the compass on)
+    ///   - carryMotion: carry-independent motion model (carry mode classification, per-mode K / heading noise, swing / pocket stride averaging, adaptive step detection,
+    ///     see docs/carry-motion.md). The particle filter must also enable `MagneticConfig.carryModeAdaptive` and wire `onCarryEvent` to
     ///     `MagneticLocalizer.apply`
-    ///   - mapAreaM2: 小地图的无罗盘 PDR 打开 #109 转弯感知；nil 保持旧档。混合估计默认关。
+    ///   - mapAreaM2: small maps turn on #109 turn awareness for compass-free PDR; nil keeps the old profile. Mixed estimation is off by default.
     static func live(hasCorridors: Bool, compass: Bool, stepLengthScale: Double = 1,
                      declinationDeg: Double? = nil, carryMotion: Bool = false,
                      mapAreaM2: Double? = nil) -> FusionConfig {
@@ -30,8 +30,8 @@ public extension FusionConfig {
 }
 
 public extension FusionEngine {
-    /// 按 App 实时定位页的配置建一个惯导引擎，并设好起点（cm）和航向（弧度，0 = 地图 +y；nil = 由罗盘自行初始化）。
-    /// 输出只当增量用（送粒子滤波）时 `corridors` 传空（见 `FusionConfig.live` 的 hasCorridors）。
+    /// Builds an inertial engine with the App live positioning screen's configuration and sets the start (cm) and heading (radians, 0 = map +y; nil = let the compass initialize it).
+    /// When the output is only used as increments (fed to the particle filter), pass empty `corridors` (see hasCorridors in `FusionConfig.live`).
     static func live(corridors: [CrossSegment], start: Point2, headingRad: Double?, compass: Bool,
                      stepLengthScale: Double = 1, declinationDeg: Double? = nil, carryMotion: Bool = false,
                      mapAreaM2: Double? = nil) -> FusionEngine {

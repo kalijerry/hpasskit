@@ -1,7 +1,7 @@
 import Foundation
 
-/// 一条 Wi-Fi 读数（wifi.csv 的一行，格式见 docs/data-format.md）：扫描上报时刻、AP 的 BSSID、信号强度（dBm）、频率（MHz）。
-/// 只有 Android 能扫 Wi-Fi（iOS 第三方 App 拿不到），定位只在评估加 `--wifi` 时用。
+/// One Wi-Fi reading (a row of wifi.csv, format in docs/data-format.md): scan report time, AP BSSID, signal strength (dBm), frequency (MHz).
+/// Only Android can scan Wi-Fi (third-party iOS apps cannot); positioning uses it only when evaluation passes `--wifi`.
 public struct WiFiSample: Equatable {
     public var tMs: Int64
     public var bssid: String
@@ -12,14 +12,14 @@ public struct WiFiSample: Equatable {
     }
 }
 
-/// 一次 Wi-Fi 扫描：同一个上报时刻的所有 AP。
+/// One Wi-Fi scan: all APs with the same report time.
 public struct WiFiScan: Equatable {
     public var tMs: Int64
-    /// BSSID → dBm（同一次扫描里同一个 AP 出现多次取最强的）
+    /// BSSID → dBm (an AP appearing more than once in a scan keeps the strongest)
     public var rssi: [String: Double]
     public init(tMs: Int64, rssi: [String: Double]) { self.tMs = tMs; self.rssi = rssi }
 
-    /// 读数按上报时刻分组成扫描，按时间排序
+    /// Readings grouped into scans by report time, sorted by time
     public static func group(_ samples: [WiFiSample]) -> [WiFiScan] {
         var by: [Int64: [String: Double]] = [:]
         for s in samples { by[s.tMs, default: [:]][s.bssid] = max(by[s.tMs]?[s.bssid] ?? -.infinity, s.rssi) }
@@ -28,7 +28,7 @@ public struct WiFiScan: Equatable {
 }
 
 extension SurveySessionLoader {
-    /// 读会话里的 wifi.csv（t_ms,bssid,rssi,freq）。没有这个文件返回空；坏行跳过。
+    /// Reads a session's wifi.csv (t_ms,bssid,rssi,freq). Returns empty when the file is missing; bad rows are skipped.
     public static func loadWiFi(_ dir: URL) -> [WiFiSample] {
         guard let text = try? String(contentsOf: dir.appendingPathComponent("wifi.csv"), encoding: .utf8) else { return [] }
         var out: [WiFiSample] = []
@@ -43,28 +43,28 @@ extension SurveySessionLoader {
     }
 }
 
-/// Wi-Fi 指纹：建图会话里每次扫描连同扫描时刻的位置（和蓝牙指纹一样，按对齐好的轨迹插值）存一条；
-/// 定位用 kNN：和每条指纹比信号强度（两边任一边没听到的 AP 记 `missingDbm`），取最像的 k 条按 1/(距离+1) 加权平均。
+/// Wi-Fi fingerprints: each scan in a mapping session is stored with the position at scan time (interpolated on the aligned track, like Bluetooth fingerprints);
+/// positioning uses kNN: compare signal strengths with each fingerprint (an AP not heard on either side counts as `missingDbm`) and take the k most similar, weighted by 1/(distance+1).
 public struct WiFiFingerprintMap {
     public struct Entry {
         public var position: Point2
-        /// (AP 编号, dBm)，按编号排序
+        /// (AP index, dBm), sorted by index
         var aps: [(Int, Double)]
     }
     public private(set) var entries: [Entry]
-    /// BSSID → 编号
+    /// BSSID → index
     private var index: [String: Int]
-    /// 没听到的 AP 当成这么强（dBm）
+    /// Strength assumed for an AP not heard (dBm)
     public var missingDbm: Double = -100
-    /// 一次扫描少于这么多个 AP 不定位（建图时也不收）
+    /// Scans with fewer APs than this are not positioned (nor collected when mapping)
     public var minAPs: Int = 3
 
     init(entries: [Entry], index: [String: Int]) { self.entries = entries; self.index = index }
 
     public var isEmpty: Bool { entries.isEmpty }
 
-    /// 两次扫描的距离：两边听到的 AP 的并集上，信号差的均方根（dB）。
-    /// `extra` = 只有 a 听到、指纹库里谁都没听到过的 AP（平方和、个数），对每条指纹一样，但也算进并集。
+    /// Distance between two scans: RMS signal difference (dB) over the union of APs heard on either side.
+    /// `extra` = APs heard only by a and never heard by any fingerprint (sum of squares, count); same for every fingerprint but still part of the union.
     static func distance(_ a: [(Int, Double)], _ b: [(Int, Double)], missing: Double,
                          extra: (sum: Double, n: Int) = (0, 0)) -> Double {
         var i = 0, j = 0, n = extra.n, s = extra.sum
@@ -78,10 +78,10 @@ public struct WiFiFingerprintMap {
         return n > 0 ? (s / Double(n)).squareRoot() : .infinity
     }
 
-    /// kNN 定位。返回加权位置、k 个邻居离它的均方根距离（cm，粗略的不确定度）；AP 太少 / 一个都不认识返回 nil。
+    /// kNN positioning. Returns the weighted position and the RMS distance of the k neighbours from it (cm, a rough uncertainty); nil when there are too few APs or none is known.
     public func locate(_ scan: WiFiScan, k: Int = 5) -> (position: Point2, spreadCm: Double)? {
         guard scan.rssi.count >= minAPs, !entries.isEmpty else { return nil }
-        // 建图时谁都没听到过的 AP：和每条指纹的差都是 (rssi − missing)，单独算一次
+        // APs never heard while mapping: the difference to every fingerprint is (rssi − missing); compute it once
         var obs: [(Int, Double)] = [], extra = (sum: 0.0, n: 0)
         for (b, r) in scan.rssi {
             if let k = index[b] { obs.append((k, r)) } else { extra.sum += (r - missingDbm) * (r - missingDbm); extra.n += 1 }
@@ -108,12 +108,12 @@ public struct WiFiFingerprintMap {
     }
 }
 
-/// 从建图会话攒 Wi-Fi 指纹。位置和蓝牙指纹（BLEFingerprintBuilder）一样取对齐好的轨迹按时间插值。
+/// Accumulates Wi-Fi fingerprints from mapping sessions. Positions are interpolated in time on the aligned track, like Bluetooth fingerprints (BLEFingerprintBuilder).
 public final class WiFiFingerprintBuilder {
     private var entries: [WiFiFingerprintMap.Entry] = []
     private var index: [String: Int] = [:]
     public var minAPs = 3
-    /// 扫描时刻离最近的轨迹点超过这么久（ms）就不要
+    /// Scans further than this (ms) from the nearest track point are dropped
     public var maxGapMs: Int64 = 500
 
     public init() {}
@@ -131,7 +131,7 @@ public final class WiFiFingerprintBuilder {
         return true
     }
 
-    /// 一个会话：每次扫描按时间插值到轨迹上。返回收了几次扫描。
+    /// One session: each scan is interpolated onto the track by time. Returns the number of scans collected.
     @discardableResult
     public func add(scans: [WiFiScan], track: [(tMs: Int64, p: Point2)]) -> Int {
         guard track.count >= 2 else { return 0 }

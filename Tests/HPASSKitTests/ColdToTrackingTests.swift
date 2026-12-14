@@ -1,11 +1,11 @@
 import XCTest
 @testable import HPASSKit
 
-/// 冷启动定到之后换跟踪档（`MagneticConfig.trackingAfterColdConvergence`）。
-/// 2026-11-30 办公室实测：冷启动定到后走进没采过的厨房，冷启动档把置信度清零 → 判丢 → 全图跳回走廊 9.9 m。
+/// Switch to the tracking profile after a cold-start fix (`MagneticConfig.trackingAfterColdConvergence`).
+/// 2026-11-30 office field test: after a cold-start fix the user walked into the unsurveyed kitchen; the cold-start profile zeroed confidence → lost → jumped back 9.9 m to the corridor.
 final class ColdToTrackingTests: XCTestCase {
 
-    /// 沿 x 变化的磁场（m 为单位），不重复。
+    /// A field varying along x (in m), no repeats.
     private func g(_ xCm: Double) -> MagneticFeature {
         let x = xCm / 100
         let bz = -42 + 6 * sin(0.9 * x) + 4 * sin(0.37 * x + 1) + 2 * sin(1.7 * x + 0.5)
@@ -13,7 +13,7 @@ final class ColdToTrackingTests: XCTestCase {
         return MagneticFeature(total: (bz * bz + bh * bh).squareRoot(), vertical: bz, horizontal: bh)
     }
 
-    /// 60 m × 4 m 的走廊；hole 这一段 x 没采过（没有磁场数据）。
+    /// A 60 m × 4 m corridor; the hole stretch of x is unsurveyed (no field data).
     private func world(hole: ClosedRange<Double>? = nil) -> MagneticFieldMap {
         let w = 6000.0, h = 400.0, cell = 50.0
         let cols = Int(w / cell), rows = Int(h / cell)
@@ -29,7 +29,7 @@ final class ColdToTrackingTests: XCTestCase {
         return MagneticFieldMap(widthCm: w, heightCm: h, cellCm: cell, cells: cells, sigmas: sig)
     }
 
-    /// 计步：步长多 2%，航向偏 2°
+    /// Steps: 2% long, heading off by 2°
     private func pdr(_ d: Point2) -> Point2 {
         let a = 2.0 * Double.pi / 180
         return Point2((d.x * cos(a) - d.y * sin(a)) * 1.02, (d.x * sin(a) + d.y * cos(a)) * 1.02)
@@ -52,7 +52,7 @@ final class ColdToTrackingTests: XCTestCase {
         XCTAssertFalse(MagneticConfig.tracking(odometry: .pdr).trackingAfterColdConvergence)
     }
 
-    /// 跟踪策略和跟踪档同值；似然标定、房间 / 挑战者等设置不动。
+    /// Tracking policy equals the tracking profile; likelihood calibration, rooms / challenger settings unchanged.
     func testTrackingStrategyMatchesTrackingProfile() {
         let cold = office(switching: true)
         var s = cold
@@ -68,7 +68,7 @@ final class ColdToTrackingTests: XCTestCase {
         XCTAssertEqual(s.jumpConfirmUpdates, t.jumpConfirmUpdates)
         XCTAssertEqual(s.lostConfidence, t.lostConfidence)
         XCTAssertEqual(s.lostConfidenceWithExternalPrior, t.lostConfidenceWithExternalPrior)
-        // 似然和搜索设置照旧
+        // Likelihood and search settings unchanged
         XCTAssertEqual(s.observationSigmaFloorUT, cold.observationSigmaFloorUT)
         XCTAssertEqual(s.convergedMagWeight, cold.convergedMagWeight)
         XCTAssertEqual(s.magneticCorrelationCm, cold.magneticCorrelationCm)
@@ -77,8 +77,8 @@ final class ColdToTrackingTests: XCTestCase {
         XCTAssertEqual(s.wallStallRecovery, cold.wallStallRecovery)
     }
 
-    /// 冷启动定到后打开跟踪策略；之后走进 8 m 没采过的地方，置信度不清零、不判丢、估计不跳。
-    /// 不打开（原有行为）时同一段路上置信度是 0。
+    /// After a cold-start fix the tracking policy is on; walking 8 m into an unsurveyed place, confidence is not zeroed, not lost, the estimate does not jump.
+    /// When off (original behaviour), confidence is 0 on the same stretch.
     func testColdConvergedWalkThroughUnsurveyedStretch() {
         func run(switching: Bool) -> (switched: Bool, minHoleConf: Double, maxJump: Double, lost: Int, endErr: Double) {
             let loc = MagneticLocalizer(field: world(hole: 3000...3800), config: office(switching: switching), seed: 7)
@@ -100,18 +100,18 @@ final class ColdToTrackingTests: XCTestCase {
             return (loc.trackingAfterCold, minHoleConf, maxJump, loc.lostCount, endErr)
         }
         let on = run(switching: true)
-        XCTAssertTrue(on.switched, "定到之后该换成跟踪档")
-        XCTAssertGreaterThan(on.minHoleConf, 0, "没采过的地方置信度不该清零")
+        XCTAssertTrue(on.switched, "should switch to the tracking profile after the fix")
+        XCTAssertGreaterThan(on.minHoleConf, 0, "confidence should not be zeroed in unsurveyed places")
         XCTAssertEqual(on.lost, 0)
         XCTAssertLessThan(on.maxJump, 300)
         XCTAssertLessThan(on.endErr, 300)
 
         let off = run(switching: false)
         XCTAssertFalse(off.switched)
-        XCTAssertEqual(off.minHoleConf, 0, "原有行为：冷启动档在没采过的地方把置信度清零")
+        XCTAssertEqual(off.minHoleConf, 0, "original behaviour: the cold-start profile zeroes confidence in unsurveyed places")
     }
 
-    /// 全图重找（外部判定定错）换回冷启动档；后台挑战者一直用冷启动档。
+    /// A full-map re-search (external verdict of a wrong fix) switches back to the cold-start profile; the background challenger always uses the cold-start profile.
     func testGlobalLossRestoresColdProfile() {
         let loc = MagneticLocalizer(field: world(), config: office(switching: true), seed: 7)
         loc.reset(start: nil, headingUnknown: true)

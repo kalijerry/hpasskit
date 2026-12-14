@@ -1,13 +1,13 @@
 import Foundation
 
-/// 每段自动对齐（多遍整体对齐 SessionRegistration 之后再细调一层）：每遍按拐弯 / 长度切成段（SurveySegments.split），
-/// 每段估一个小的刚体修正（平移 ±1 m、绕段中心转 ±4°），让各段的磁场和别的路线在重叠处对得上，
-/// 同时相邻两段首尾要接得上（这一项相当于位姿图里的里程计边，ARKit 段内形状可信、段与段之间允许慢慢漂），
-/// 不走出可走区域，修正量越小越好（先验）。
+/// Per-segment automatic alignment (one finer layer after the multi-pass rigid alignment of SessionRegistration): each pass is split into segments at turns / by length (SurveySegments.split),
+/// and each segment gets a small rigid correction (translation ±1 m, rotation ±4° about the segment centre) so its field agrees with other routes where they overlap,
+/// while consecutive segments still join end to end (like odometry edges in a pose graph: ARKit shape within a segment is trusted, slow drift between segments is allowed),
+/// stays inside the walkable area, and the correction is as small as possible (prior).
 ///
-/// 为什么：整遍一个刚体修不了「走到后半段 ARKit 慢慢漂了」，长走廊尽头横向偏 0.5～1 m 很常见。
-/// 和别的路线没有重叠的段只靠相邻段 + 可走区域 + 先验，跟着邻居走。
-/// 手动摆过的段（看板）固定不动，只当参考；删掉的段不参与。
+/// Why: one rigid correction per pass cannot fix "ARKit drifted slowly in the second half"; 0.5–1 m lateral offset at the end of a long corridor is common.
+/// Segments with no overlap with other routes rely only on neighbours + walkable area + prior, and follow their neighbours.
+/// Segments placed by hand (dashboard) stay fixed and serve only as reference; deleted segments take no part.
 public struct SegmentRefinement {
     public struct Config {
         public var maxShiftCm = 100.0
@@ -16,15 +16,15 @@ public struct SegmentRefinement {
         public var rotStepDeg = 1.0
         public var cellCm = 50.0
         public var minRefWeight = 2.0
-        /// 至少这么多重叠样本（约 25 cm 一个）才用磁场
+        /// Field terms are used only with at least this many overlapping samples (about one per 25 cm)
         public var minOverlap = 12
         public var capUT = 8.0
-        /// 相邻两段首尾断开的代价：(断开距离 / jointCm)²，乘 jointWeight（µT）
+        /// Cost of a break between consecutive segments: (gap / jointCm)², times jointWeight (µT)
         public var jointCm = 25.0
         public var jointWeight = 0.3
-        /// 走出可走区域的比例的权重（µT / 100%）
+        /// Weight of the fraction outside the walkable area (µT / 100%)
         public var outsideWeight = 10.0
-        /// 先验：(平移 / priorShiftCm)² + (转角 / priorRotDeg)²，乘 priorWeight
+        /// Prior: (translation / priorShiftCm)² + (rotation / priorRotDeg)², times priorWeight
         public var priorShiftCm = 60.0
         public var priorRotDeg = 2.5
         public var priorWeight = 0.4
@@ -33,20 +33,20 @@ public struct SegmentRefinement {
         public init() {}
     }
 
-    /// 一段：样本（现在的位置、减掉会话偏移的 |B|、Bz）和它在哪一遍、第几段
+    /// A segment: samples (current position, |B| minus the session offset, Bz) plus which pass and which segment it is
     public struct Piece {
         public var session: Int
         public var t0Ms: Int64
         public var t1Ms: Int64
         public var samples: [(p: Point2, t: Double, v: Double)]
-        /// 固定不动（手动摆过）
+        /// Fixed (placed by hand)
         public var fixed: Bool
         public init(session: Int, t0Ms: Int64, t1Ms: Int64, samples: [(p: Point2, t: Double, v: Double)], fixed: Bool) {
             self.session = session; self.t0Ms = t0Ms; self.t1Ms = t1Ms; self.samples = samples; self.fixed = fixed
         }
     }
 
-    /// 段的修正：p' = c + R(rot)(p − c) + (dx, dy)，c = 段中心
+    /// Segment correction: p' = c + R(rot)(p − c) + (dx, dy), c = segment centre
     public struct Move: Equatable {
         public var dx = 0.0, dy = 0.0, rotDeg = 0.0
         public var cx = 0.0, cy = 0.0
@@ -62,7 +62,7 @@ public struct SegmentRefinement {
     public let walkable: WalkableMap?
     public init(walkable: WalkableMap?, config: Config = Config()) { self.walkable = walkable; self.config = config }
 
-    /// 每段一个修正（和输入一一对应；固定的、没样本的给恒等）
+    /// One correction per segment (one-to-one with the input; identity for fixed segments and those without samples)
     public func solve(_ pieces: [Piece]) -> [Move] {
         let n = pieces.count
         var moves = pieces.map { pc -> Move in
@@ -73,7 +73,7 @@ public struct SegmentRefinement {
             }
             return m
         }
-        // 同一遍里的前后段（按时间）
+        // Previous and next segments in the same pass (by time)
         var prev = [Int?](repeating: nil, count: n), next = [Int?](repeating: nil, count: n)
         let bySession = Dictionary(grouping: pieces.indices, by: { pieces[$0].session })
         for (_, idx) in bySession {
@@ -83,7 +83,7 @@ public struct SegmentRefinement {
         let c = config.cellCm
         func key(_ p: Point2) -> Int64 { Int64(floor(p.x / c)) << 32 | Int64(Int32(truncatingIfNeeded: Int(floor(p.y / c)))) & 0xffffffff }
         for _ in 0..<config.rounds {
-            // 当前位置下的全体格统计
+            // Statistics over all cells at the current positions
             var cells: [Int64: (n: Double, t: Double, v: Double)] = [:]
             var own: [[Int64: (n: Double, t: Double, v: Double)]] = Array(repeating: [:], count: n)
             for k in 0..<n {
@@ -96,7 +96,7 @@ public struct SegmentRefinement {
             let wts: [(Int, Int, Double)] = [(0, 0, 1), (1, 0, 0.5), (-1, 0, 0.5), (0, 1, 0.5), (0, -1, 0.5), (1, 1, 0.25), (1, -1, 0.25), (-1, 1, 0.25), (-1, -1, 0.25)]
             var nextMoves = moves
             for k in 0..<n where !pieces[k].fixed && pieces[k].samples.count >= 2 {
-                // 参考 = 别的段，去掉自己和同一遍的相邻段（相邻段在接缝处和自己挨着，比了等于自己比自己）
+                // Reference = other segments, excluding itself and its neighbours in the same pass (neighbours touch it at the seams; comparing with them is comparing with itself)
                 let skip = [k, prev[k], next[k]].compactMap { $0 }
                 func refAt(_ p: Point2) -> (t: Double, v: Double)? {
                     let i = Int(floor(p.x / c)), j = Int(floor(p.y / c))

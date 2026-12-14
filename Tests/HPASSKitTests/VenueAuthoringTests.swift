@@ -2,20 +2,20 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// RoomPlan 扫描 → 场馆地图 → IMDF：多房间单元、类别 / 名字、geoRef、楼层、导出。
+/// RoomPlan scan → venue map → IMDF: multi-room units, category / name, geoRef, levels, export.
 ///
-/// 合成一栋两层小楼（和 tools/tests/test_imdf_export.py 同一套平面，米，+x 东、+y 南，原点西北角）：
-///     会议室 (0,0)-(8,4)  卫生间 (8,0)-(12,4)  电梯 (14,0)-(16,2)  库房（非公共）(16,0)-(20,4)  走廊 (0,4)-(20,7)
-/// 可走 = 32 + 16 + 4 + 60 = 112 m²。两层分别扫描：每层的 ARKit 世界系朝向、原点都不一样（像真的分两次扫）。
+/// A synthetic two-storey building (same plan as tools/tests/test_imdf_export.py, metres, +x east, +y south, origin at the north-west corner):
+///     meeting room (0,0)-(8,4)  wc (8,0)-(12,4)  lift (14,0)-(16,2)  storeroom (non-public) (16,0)-(20,4)  hall (0,4)-(20,7)
+/// Walkable = 32 + 16 + 4 + 60 = 112 m². Each level is scanned separately with its own ARKit world heading and origin (like two real scans).
 final class VenueAuthoringTests: XCTestCase {
     static let lonW = 121.4737, latN = 31.2304
     static let mLat = GeoRef.metersPerDegLat
     static var mLon: Double { mLat * cos(latN * Double.pi / 180) }
 
-    /// 楼里的点（米）→ 经纬度
+    /// Building point (m) → latitude / longitude
     static func ll(_ w: Point2) -> (lon: Double, lat: Double) { (lonW + w.x / mLon, latN - w.y / mLat) }
 
-    /// 一次扫描的 ARKit 世界系：+x 轴的方位角 beta（度），原点在楼里的 origin（米）
+    /// The ARKit world frame of one scan: bearing of the +x axis beta (degrees), origin at `origin` in the building (m)
     struct ARFrame {
         var beta: Double
         var origin: Point2
@@ -25,7 +25,7 @@ final class VenueAuthoringTests: XCTestCase {
             let d = w - origin
             return Point2(d.x * xAxis.x + d.y * xAxis.y, d.x * zAxis.x + d.y * zAxis.y)
         }
-        /// 楼里的方向 → ARKit (x, z) 平面里的 yaw
+        /// Building direction → yaw in the ARKit (x, z) plane
         func yaw(_ d: Point2) -> Double { atan2(d.x * zAxis.x + d.y * zAxis.y, d.x * xAxis.x + d.y * xAxis.y) }
     }
 
@@ -50,9 +50,9 @@ final class VenueAuthoringTests: XCTestCase {
         }
         inp.ordinal = ordinal
         inp.venueId = "V1"
-        inp.venueName = "合成办公楼"
+        inp.venueName = "Synthetic office building"
         if withGeo {
-            // 入口在走廊 (1, 6)，手机朝正东（方位角 90°）
+            // Entrance in the hall at (1, 6), phone facing due east (bearing 90°)
             let p = Point2(1, 6), g = ll(p)
             inp.geoAnchor = .init(arPosition: f.ar(p), arYaw: f.yaw(Point2(1, 0)), lon: g.lon, lat: g.lat, trueHeadingDeg: 90)
         }
@@ -68,11 +68,11 @@ final class VenueAuthoringTests: XCTestCase {
     static let frame1 = ARFrame(beta: -130, origin: Point2(12, 2))
 
     func testMultiRoomUnitsWalkableAndConnectors() throws {
-        let inp = Self.input(Self.frame0, ordinal: 0, names: ["office": "会议室 A", "lift": "1 号电梯"])
+        let inp = Self.input(Self.frame0, ordinal: 0, names: ["office": "Meeting room A", "lift": "Lift 1"])
         let (json, map) = try RoomMapBuilder.build(inp, name: "1F")
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: json) as? [String: Any])
         XCTAssertEqual((root["units"] as? [Any])?.count, 5)
-        XCTAssertEqual((root["floorPolygons"] as? [Any])?.count, 4)       // 库房不可走
+        XCTAssertEqual((root["floorPolygons"] as? [Any])?.count, 4)       // the storeroom is not walkable
         XCTAssertEqual((root["obstaclePolygons"] as? [Any])?.count, 1)
         XCTAssertEqual(root["ordinal"] as? Int, 0)
         XCTAssertEqual(root["venueId"] as? String, "V1")
@@ -81,13 +81,13 @@ final class VenueAuthoringTests: XCTestCase {
         XCTAssertEqual(conns[0]["category"] as? String, "elevator")
         let els = try XCTUnwrap(root["mapElementList"] as? [[String: Any]])
         let labels = els.filter { $0["shapeType"] as? String == "MapLabel" }.compactMap { $0["text"] as? String }
-        XCTAssertEqual(Set(labels), ["会议室 A", "1 号电梯"])
+        XCTAssertEqual(Set(labels), ["Meeting room A", "Lift 1"])
         XCTAssertEqual(els.filter { $0["shapeType"] as? String == "MapConnector" }.count, 1)
-        // 加载后：可走区域 = 4 个单元，112 m²（墙是外墙，没有家具以外的障碍；家具放宽后扣掉一些）
+        // After loading: walkable area = 4 units, 112 m² (walls are exterior, no obstacles besides furniture; inflated furniture removes some)
         XCTAssertEqual(map.floor.count, 4)
         let area = map.floor.reduce(0) { $0 + abs(IMDFExporter.signedArea($1)) } / 1e4
         XCTAssertEqual(area, 112, accuracy: 0.2)
-        // 转正之后墙横平竖直，地图 20 m × 7 m + 留白
+        // After squaring the walls are axis-aligned, map 20 m × 7 m + margin
         XCTAssertEqual(max(map.width, map.height), 2000 + 10 + 200, accuracy: 3)
         XCTAssertEqual(min(map.width, map.height), 700 + 10 + 200, accuracy: 3)
     }
@@ -100,7 +100,7 @@ final class VenueAuthoringTests: XCTestCase {
             .init(category: "wall", center: Point2(0, 1.5), width: 3, depth: 0, height: 2.6, yaw: .pi / 2),
             .init(category: "wall", center: Point2(4, 1.5), width: 3, depth: 0, height: 2.6, yaw: -.pi / 2),
         ]
-        let (json, map) = try RoomMapBuilder.build(inp, name: "单间")
+        let (json, map) = try RoomMapBuilder.build(inp, name: "Single room")
         let units = RoomMapBuilder.units(json)
         XCTAssertEqual(units.map(\.id), ["R1"])
         XCTAssertEqual(units[0].category, "room")
@@ -111,25 +111,25 @@ final class VenueAuthoringTests: XCTestCase {
 
     func testRelabelUpdatesDerivedFields() throws {
         let (json, _) = try RoomMapBuilder.build(Self.input(Self.frame0, ordinal: 0, names: [:]), name: "1F")
-        var j = try RoomMapBuilder.relabel(json, unitId: "hall", name: "  东走廊 ")
+        var j = try RoomMapBuilder.relabel(json, unitId: "hall", name: "  East hall ")
         j = try RoomMapBuilder.relabel(j, unitId: "office", category: "stairs")
         j = try RoomMapBuilder.relabel(j, unitId: "wc", category: "nonpublic")
         let units = Dictionary(uniqueKeysWithValues: RoomMapBuilder.units(j).map { ($0.id, $0) })
-        XCTAssertEqual(units["hall"]?.name, "东走廊")
+        XCTAssertEqual(units["hall"]?.name, "East hall")
         XCTAssertEqual(units["office"]?.category, "stairs")
         let root = try XCTUnwrap(try JSONSerialization.jsonObject(with: j) as? [String: Any])
         XCTAssertEqual((root["floorPolygons"] as? [Any])?.count, 3)
         XCTAssertEqual((root["obstaclePolygons"] as? [Any])?.count, 2)
         let cats = (root["connectors"] as? [[String: Any]] ?? []).compactMap { $0["category"] as? String }.sorted()
         XCTAssertEqual(cats, ["elevator", "stairs"])
-        // 名字删掉
+        // Remove the name
         j = try RoomMapBuilder.relabel(j, unitId: "hall", name: "")
         XCTAssertNil(RoomMapBuilder.units(j).first { $0.id == "hall" }?.name)
-        // 改楼层序号：连接体跟着改
+        // Change the level ordinal: connectors follow
         j = try RoomMapBuilder.update(j) { $0["ordinal"] = 3 }
         let r2 = try XCTUnwrap(try JSONSerialization.jsonObject(with: j) as? [String: Any])
         XCTAssertEqual((r2["connectors"] as? [[String: Any]])?.first?["ordinal"] as? Int, 3)
-        // 点选：点在会议室中心 → 会议室
+        // Hit test: a point at the meeting room centre → meeting room
         let office = try XCTUnwrap(units["office"])
         XCTAssertTrue(RoomMapBuilder.polygonContains(office.polygon, RoomMapBuilder.polygonCentroid(office.polygon)))
         XCTAssertFalse(RoomMapBuilder.polygonContains(office.polygon, Point2(-1e5, -1e5)))
@@ -137,10 +137,10 @@ final class VenueAuthoringTests: XCTestCase {
 
     func testGeoRefConventions() {
         var g = GeoRef(lon0: 120, lat0: 30, marginCm: 100)
-        var p = g.toLonLat(Point2(1100, 100))                          // 地图 +x 10 m → 正东
+        var p = g.toLonLat(Point2(1100, 100))                          // map +x 10 m → due east
         XCTAssertEqual((p.lon - 120) * g.mPerDegLon, 10, accuracy: 1e-6)
         XCTAssertEqual(p.lat, 30, accuracy: 1e-9)
-        g.rotationDeg = 90                                              // 地图 +x → 正南
+        g.rotationDeg = 90                                              // map +x → due south
         p = g.toLonLat(Point2(1100, 100))
         XCTAssertEqual((30 - p.lat) * g.mPerDegLat, 10, accuracy: 1e-6)
         g.rotationDeg = 33
@@ -162,7 +162,7 @@ final class VenueAuthoringTests: XCTestCase {
         XCTAssertNil(GeoRef.fromTwoPoints(a, truth.toLonLat(a), a, truth.toLonLat(b), marginCm: 0))
     }
 
-    /// 入口记的 GPS + 朝向：地图上任何一点换回经纬度，都应该落在楼里的真实位置（< 2 cm）
+    /// GPS + heading recorded at the entrance: any map point converted back to latitude / longitude should land at its true position in the building (< 2 cm)
     func testGeoAnchorPutsScanOnTheGlobe() throws {
         for f in [Self.frame0, Self.frame1] {
             let doc = try Self.level(f, ordinal: 0, names: [:])
@@ -184,8 +184,8 @@ final class VenueAuthoringTests: XCTestCase {
     }
 
     func twoLevels() throws -> [[String: Any]] {
-        [try Self.level(Self.frame0, ordinal: 0, names: ["office": "会议室 A", "wc": "卫生间", "lift": "1 号电梯"]),
-         try Self.level(Self.frame1, ordinal: 1, names: ["office": "研发部"])]
+        [try Self.level(Self.frame0, ordinal: 0, names: ["office": "Meeting room A", "wc": "WC", "lift": "Lift 1"]),
+         try Self.level(Self.frame1, ordinal: 1, names: ["office": "R&D"])]
     }
 
     func testExportFeatures() throws {
@@ -195,7 +195,7 @@ final class VenueAuthoringTests: XCTestCase {
         XCTAssertEqual(feats["opening"]?.count, 2)
         XCTAssertEqual(feats["fixture"]?.count, 2)
         XCTAssertEqual(feats["anchor"]?.count, 10)
-        XCTAssertEqual(feats["occupant"]?.count, 2)            // 会议室 A、研发部（room 类别）
+        XCTAssertEqual(feats["occupant"]?.count, 2)            // Meeting room A, R&D (room category)
         XCTAssertEqual(feats["venue"]?.count, 1)
         XCTAssertEqual(feats["footprint"]?.count, 1)
         XCTAssertEqual(feats["building"]?.count, 1)
@@ -207,22 +207,22 @@ final class VenueAuthoringTests: XCTestCase {
                 XCTAssertNotNil(UUID(uuidString: f["id"] as? String ?? ""))
                 let ring = try XCTUnwrap(((f["geometry"] as? [String: Any])?["coordinates"] as? [[[Double]]])?.first)
                 XCTAssertEqual(ring.first, ring.last)
-                XCTAssertGreaterThan(IMDFExporter.signedArea(ring.dropLast().map { Point2($0[0], $0[1]) }), 0, "外环要逆时针")
+                XCTAssertGreaterThan(IMDFExporter.signedArea(ring.dropLast().map { Point2($0[0], $0[1]) }), 0, "outer ring must be counter-clockwise")
             }
         }
-        // 两层分别扫描，电梯在经纬度上应该重合（< 5 cm）
+        // Levels scanned separately: the lift should coincide in latitude / longitude (< 5 cm)
         let lifts = (feats["unit"] ?? []).filter { ($0["properties"] as? [String: Any])?["category"] as? String == "elevator" }
         XCTAssertEqual(lifts.count, 2)
         let pts = lifts.compactMap { (($0["properties"] as? [String: Any])?["display_point"] as? [String: Any])?["coordinates"] as? [Double] }
         XCTAssertEqual(pts.count, 2)
         XCTAssertLessThan(hypot((pts[0][0] - pts[1][0]) * Self.mLon, (pts[0][1] - pts[1][1]) * Self.mLat), 0.05)
-        // 没有 geoRef 的楼层：明确报错
+        // A level without geoRef: explicit error
         var noGeo = try twoLevels()
         noGeo[1].removeValue(forKey: "geoRef")
         XCTAssertThrowsError(try IMDFExporter.features(noGeo))
     }
 
-    /// 读回自己写的 zip：中央目录、CRC、文件名
+    /// Read back our own zip: central directory, CRC, file names
     func testZipArchiveIsReadable() throws {
         let zip = try IMDFExporter.archive(try twoLevels())
         let entries = try Self.readZip(zip)
@@ -233,13 +233,13 @@ final class VenueAuthoringTests: XCTestCase {
         XCTAssertEqual(man["version"] as? String, "1.0.0")
     }
 
-    /// 用 Python 的 imdf_convert 读 Swift 导出的 IMDF（macOS 上有 python3 时）：两边对得上
+    /// Read the Swift-exported IMDF with Python's imdf_convert (on macOS with python3): both sides agree
     func testPythonImdfConvertReadsSwiftExport() throws {
         #if os(macOS)
         let root = URL(fileURLWithPath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let script = root.appendingPathComponent("tools/venue/imdf_convert.py")
-        guard FileManager.default.fileExists(atPath: script.path) else { throw XCTSkip("找不到 \(script.path)") }
+        guard FileManager.default.fileExists(atPath: script.path) else { throw XCTSkip("cannot find \(script.path)") }
         let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("imdf-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: tmp) }
@@ -249,9 +249,9 @@ final class VenueAuthoringTests: XCTestCase {
         p.executableURL = URL(fileURLWithPath: "/usr/bin/env")
         p.arguments = ["python3", script.path, zipURL.path, tmp.appendingPathComponent("out").path]
         p.standardOutput = FileHandle.nullDevice
-        do { try p.run() } catch { throw XCTSkip("没有 python3：\(error)") }
+        do { try p.run() } catch { throw XCTSkip("no python3: \(error)") }
         p.waitUntilExit()
-        guard p.terminationStatus == 0 else { throw XCTSkip("python3 imdf_convert 运行失败（\(p.terminationStatus)）") }
+        guard p.terminationStatus == 0 else { throw XCTSkip("python3 imdf_convert failed (\(p.terminationStatus))") }
         let venue = try XCTUnwrap(try JSONSerialization.jsonObject(
             with: Data(contentsOf: tmp.appendingPathComponent("out/venue.json"))) as? [String: Any])
         let levels = try XCTUnwrap(venue["levels"] as? [[String: Any]])
@@ -265,30 +265,30 @@ final class VenueAuthoringTests: XCTestCase {
         XCTAssertEqual(groups.count, 1)
         XCTAssertEqual(groups.first?["category"] as? String, "elevator")
         #else
-        throw XCTSkip("只在 macOS 上跑")
+        throw XCTSkip("macOS only")
         #endif
     }
 
-    /// 极简 zip 读取（只认「存储」方式）：校验每个文件的 CRC
+    /// Minimal zip reader (only the "stored" method): checks every file's CRC
     static func readZip(_ d: Data) throws -> [String: Data] {
         let b = [UInt8](d)
         func u16(_ i: Int) -> Int { Int(b[i]) | Int(b[i + 1]) << 8 }
         func u32(_ i: Int) -> Int { u16(i) | u16(i + 2) << 16 }
         guard b.count >= 22, let eocd = stride(from: b.count - 22, through: 0, by: -1).first(where: { u32($0) == 0x0605_4B50 }) else {
-            throw StoreDataError.unsupportedFormat("没有 zip 结尾记录")
+            throw StoreDataError.unsupportedFormat("no zip end record")
         }
         let n = u16(eocd + 10)
         var p = u32(eocd + 16)
         var out: [String: Data] = [:]
         for _ in 0..<n {
-            guard u32(p) == 0x0201_4B50 else { throw StoreDataError.unsupportedFormat("中央目录坏了") }
+            guard u32(p) == 0x0201_4B50 else { throw StoreDataError.unsupportedFormat("central directory broken") }
             let crc = UInt32(u32(p + 16)), size = u32(p + 20), nameLen = u16(p + 28)
             let extra = u16(p + 30), comment = u16(p + 32), local = u32(p + 42)
             let name = String(decoding: b[(p + 46)..<(p + 46 + nameLen)], as: UTF8.self)
-            guard u32(local) == 0x0403_4B50 else { throw StoreDataError.unsupportedFormat("本地头坏了") }
+            guard u32(local) == 0x0403_4B50 else { throw StoreDataError.unsupportedFormat("local header broken") }
             let start = local + 30 + u16(local + 26) + u16(local + 28)
             let data = Data(b[start..<(start + size)])
-            guard ZipWriter.crc32(data) == crc else { throw StoreDataError.unsupportedFormat("\(name) CRC 不对") }
+            guard ZipWriter.crc32(data) == crc else { throw StoreDataError.unsupportedFormat("\(name) CRC mismatch") }
             out[name] = data
             p += 46 + nameLen + extra + comment
         }

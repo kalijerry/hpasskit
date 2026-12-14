@@ -1,9 +1,9 @@
 import XCTest
 @testable import HPASSKit
 
-/// App 0.1.22～0.1.23：手机睡眠后 arkit_pose.csv 的时间比 IMU / 锚点慢几十秒，加载时按锚点对回来
+/// App 0.1.22–0.1.23: after the phone slept, arkit_pose.csv timestamps lag IMU / anchors by tens of seconds; realigned from anchors on load
 final class PoseClockOffsetTests: XCTestCase {
-    /// 走一条 L 形：前 30 秒原地，之后 1 m/s 往 −x 走 20 秒，再往 −y 走 20 秒（30 Hz 位姿）
+    /// Walk an L: first 30 s in place, then 1 m/s toward −x for 20 s, then toward −y for 20 s (30 Hz poses)
     private func walk(start: Int64, lagMs: Int64) -> [SurveySession.Pose] {
         (0..<(70 * 30)).map { k -> SurveySession.Pose in
             let s = Double(k) / 30

@@ -3,20 +3,20 @@ import CryptoKit
 #endif
 import Foundation
 
-/// 一个场馆的多层 map.json → IMDF 压缩包（manifest + address / venue / building / footprint / level / unit /
-/// opening / fixture / anchor / occupant 的 GeoJSON，WGS84）。
+/// Multi-level map.json of one venue → IMDF archive (manifest + address / venue / building / footprint / level / unit /
+/// opening / fixture / anchor / occupant GeoJSON, WGS84).
 ///
-/// 规则和 `tools/venue/imdf_export.py` 完全一致（要素 id 也一样，都是 uuid5），导出后可以用
-/// `tools/venue/imdf_convert.py` 读回来：
-/// - 每个 map.json 要有 `geoRef`；同一 `ordinal` 的多个文件合成一层；
-/// - `units` → unit（没有 units 时 floorPolygons 当 room、obstaclePolygons 当 structure）；
-/// - MapDoor / MapOpening → opening（pedestrian）；MapShelf（扫描出的家具）→ fixture（furniture）；
-/// - 每个单元一个 anchor（单元中心）；room 等类别的有名单元另外生成 occupant；
-/// - level 轮廓 = 该层所有单元顶点的凸包；venue / footprint = 所有层的凸包。
+/// Rules are identical to the Python IMDF exporter (imdf_export.py; feature ids too, all uuid5), and the export can be
+/// read back with the Python IMDF converter (imdf_convert.py):
+/// - every map.json needs a `geoRef`; files with the same `ordinal` form one level;
+/// - `units` → unit (without units, floorPolygons become rooms and obstaclePolygons structure);
+/// - MapDoor / MapOpening → opening (pedestrian); MapShelf (scanned furniture) → fixture (furniture);
+/// - one anchor per unit (unit centre); named units of room-like categories also get an occupant;
+/// - level outline = convex hull of all unit vertices on that level; venue / footprint = convex hull of all levels.
 public enum IMDFExporter {
     public struct Options {
         public var venueName: String?
-        /// IMDF venue category（businesscampus / shoppingcenter / hotel / university …）
+        /// IMDF venue category (businesscampus / shoppingcenter / hotel / university …)
         public var venueCategory: String?
         public var language = "zh-Hans"
         public init(venueName: String? = nil, venueCategory: String? = nil, language: String = "zh-Hans") {
@@ -30,9 +30,9 @@ public enum IMDFExporter {
         case empty
         public var description: String {
             switch self {
-            case .noLevels: return "没有楼层"
-            case .missingGeoRef(let n): return "楼层 \(n) 没有地理坐标（geoRef）：扫描时在入口记录位置，或在网页编辑器里两点对准"
-            case .empty: return "所有楼层都没有单元多边形"
+            case .noLevels: return L("imdf.noLevels", "No levels")
+            case .missingGeoRef(let n): return L("imdf.missingGeoRef", "Level {0} has no geographic reference (geoRef): record the position at the entrance while scanning, or align two points in the web editor", n)
+            case .empty: return L("imdf.empty", "No level has unit polygons")
             }
         }
     }
@@ -41,7 +41,7 @@ public enum IMDFExporter {
                                       "fixture", "anchor", "occupant"]
     static let namespace = UUID(uuidString: "6f1c2b0e-5d0a-4b8e-9a51-2f3c0d6e7a10")!
 
-    /// uuid5（RFC 4122，SHA-1），和 Python 的 uuid.uuid5 结果一样。
+    /// uuid5 (RFC 4122, SHA-1), identical to Python's uuid.uuid5.
     public static func uuid5(_ ns: UUID, _ name: String) -> String {
         var bytes = withUnsafeBytes(of: ns.uuid) { Array($0) }
         bytes += Array(name.utf8)
@@ -88,7 +88,7 @@ public enum IMDFExporter {
 
     static func r9(_ v: Double) -> Double { (v * 1e9).rounded() / 1e9 }
 
-    /// 经纬度点（x = lon，y = lat）→ GeoJSON 外环：逆时针、闭合
+    /// Longitude/latitude points (x = lon, y = lat) → GeoJSON exterior ring: counter-clockwise, closed
     static func ring(_ ll: [Point2]) -> [[Double]] {
         var p = ll
         if p.count > 1, p.first == p.last { p.removeLast() }
@@ -112,7 +112,7 @@ public enum IMDFExporter {
         return nil
     }
 
-    /// MapDoor / MapOpening（中心 + 宽度 + 角度）→ 两个端点（cm）
+    /// MapDoor / MapOpening (centre + width + angle) → two end points (cm)
     static func openingSegment(_ e: [String: Any]) -> (Point2, Point2) {
         let c = Point2(num(e["x"]) ?? 0, num(e["y"]) ?? 0), w = num(e["width"]) ?? 0
         let r = (num(e["rotation"]) ?? 0) * Double.pi / 180
@@ -120,7 +120,7 @@ public enum IMDFExporter {
         return (c - u, c + u)
     }
 
-    /// MapShelf（左上角 + 绕左上角转）→ 四个角（cm）
+    /// MapShelf (top-left + rotation about top-left) → four corners (cm)
     static func shelfCorners(_ e: [String: Any]) -> [Point2] {
         let tl = Point2(num(e["x"]) ?? 0, num(e["y"]) ?? 0)
         let w = num(e["width"]) ?? 0, h = num(e["height"]) ?? 0
@@ -129,11 +129,11 @@ public enum IMDFExporter {
         return [tl, tl + u * w, tl + u * w + v * h, tl + v * h]
     }
 
-    /// 多层 map.json（已解析的 JSON 对象）→ {feature_type: [feature]}
+    /// Multi-level map.json (parsed JSON objects) → {feature_type: [feature]}
     public static func features(_ docs: [[String: Any]], options: Options = Options()) throws -> [String: [[String: Any]]] {
         guard !docs.isEmpty else { throw ExportError.noLevels }
         let docName = docs.compactMap { $0["venueName"] as? String }.first(where: { !$0.isEmpty })
-        let name = options.venueName ?? docName ?? "场馆"
+        let name = options.venueName ?? docName ?? L("imdf.defaultVenueName", "Venue")
         let docCategory = docs.compactMap { $0["venueCategory"] as? String }.first(where: { !$0.isEmpty })
         let category = options.venueCategory ?? docCategory ?? "businesscampus"
         let lang = options.language
@@ -227,7 +227,7 @@ public enum IMDFExporter {
         return feats
     }
 
-    /// 压缩包里的文件（文件名 → 内容）
+    /// Files in the archive (name → content)
     public static func files(_ docs: [[String: Any]], options: Options = Options(), created: Date = Date()) throws -> [(name: String, data: Data)] {
         let feats = try features(docs, options: options)
         let df = ISO8601DateFormatter()
@@ -245,17 +245,17 @@ public enum IMDFExporter {
         return out
     }
 
-    /// 导出成 IMDF 压缩包（zip，不压缩）
+    /// Export as an IMDF archive (zip, stored without compression)
     public static func archive(_ docs: [[String: Any]], options: Options = Options()) throws -> Data {
         let f = try files(docs, options: options)
         return ZipWriter.store(f)
     }
 
-    /// 从 map.json 文件内容导出
+    /// Export from map.json file contents
     public static func archive(jsonFiles: [Data], options: Options = Options()) throws -> Data {
         let docs = try jsonFiles.map { d -> [String: Any] in
             guard let o = try JSONSerialization.jsonObject(with: d) as? [String: Any] else {
-                throw StoreDataError.unsupportedFormat("地图根节点不是对象")
+                throw StoreDataError.unsupportedFormat("map root is not an object")
             }
             return o
         }
@@ -263,8 +263,8 @@ public enum IMDFExporter {
     }
 }
 
-/// 最小的 zip 写入器：只用「存储」方式（不压缩），文件名 UTF-8。IMDF 只要求是标准 zip，
-/// GeoJSON 不大，不压缩也没关系；iOS 没有自带的 zip 写入接口，所以自己写。
+/// Minimal zip writer: "stored" method only (no compression), UTF-8 file names. IMDF only requires a standard zip,
+/// GeoJSON is small enough uncompressed; iOS has no built-in zip writer, so we write our own.
 public enum ZipWriter {
     static let crcTable: [UInt32] = (0..<256).map { i -> UInt32 in
         var c = UInt32(i)

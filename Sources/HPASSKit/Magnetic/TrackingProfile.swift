@@ -1,78 +1,78 @@
 import Foundation
 
-/// 运动（里程计）来源：决定跟踪时粒子要撒多开、地磁该占多少分量。
+/// Motion (odometry) source: decides how widely particles spread while tracking and how much weight magnetics get.
 public enum OdometrySource: String, CaseIterable {
-    /// 视觉里程计（ARKit 等）：位移和航向都很准，一路漂移不到 1%
+    /// Visual odometry (ARKit etc.): displacement and heading are both very accurate, drifting less than 1% along the way
     case vio
-    /// 计步（PDR）：步长、航向误差都大得多
+    /// Step counting (PDR): much larger step length and heading errors
     case pdr
 }
 
-/// 「已知起点」跟踪用的配置档。实时定位页（MagneticEngine.makeLocalizer，有起点时）和评估的已知起点分支
-/// （SessionEvaluator.evaluate，oracleStart）用同一份，基准量到的就是产品的行为。
+/// Configuration profile for "known start" tracking. The live positioning screen (MagneticEngine.makeLocalizer, with a start) and evaluation's known-start branch
+/// (SessionEvaluator.evaluate, oracleStart) use the same one, so benchmarks measure product behaviour.
 ///
-/// 跟踪和冷启动是两回事：冷启动要在全图找，跟踪时位置本来就知道，地磁只该做小修正。所以跟踪档：
-/// - 定到之后不在全图注入随机粒子（`randomInjectionConverged = 0`），远处长得像的地方没有机会「接管」。
-///   代价：只用地磁时，起点给错 / 锁到了长得像的地方，地磁自己纠不回来，要靠外部（蓝牙 declareLost、
-///   区域观测、用户重新指起点）。公开数据集的移植上量过：留千分之一的全图注入，计步 P90 5.9 → 9.5 m，
-///   视觉里程计 4.8 → 5.7 m；而起点错 15 m 的合成走廊里走 300 m 也只有 2/8 次找回，不值；
-/// - 原来的簇快没了也不立刻切到远处的簇（`keepClusterRequiresNear`），远跳一律要连续确认 15 次，确认期间不判丢；
-/// - 估计点落在没采过磁场的格子上不算「丢了」（`zeroConfidenceOffMap = false`）：那里本来就该纯推算；
-/// - 自己丢了（置信度持续低）先在最后一次可靠位置附近找回（`localRecovery`）：半径随丢了之后走过的路变大，
-///   新粒子只撒在圆里，不罚没数据的粒子；走了 `localRecoveryGlobalAfterCm` 还没找回就改回全图找。
-///   外部判定定错（区域观测 declareLost）直接全图找，不围着被否定的位置找；
-/// - 运动来源中途变了（视觉里程计没对齐 / 跟丢时计步顶上），调用方用 `MagneticLocalizer.setOdometry` 换参数；
-/// - 小地图 PDR 跟踪用 C1 的 Bz、Bh 相关残差似然；稳定跟踪时按 `convergedMagWeight` 给位置打分降权。
-///   原似然定到之后地磁只占一部分（`convergedMagWeight`），并按粒子落在有数据格子上的权重比例再打折
-///   （`coverageGatedMagWeight`）：一段没采过的路上完全靠推算；
-/// - 地磁似然按实测残差标定（`TrackingProfile.observationSigmaFloorUT` / `magneticCorrelationCm`），
-///   整体偏移不用单次读数估，攒够一段再取中位数（`offsetWarmupUpdates`）；
-///   地图带了跟踪似然标定（`MagneticFieldMap.trackingTemperature`）时，计步跟踪改用每个粒子自己估偏移的似然
-///   （`particleOffsetFromMap`），强度按这张图标定；
-/// - 蓝牙只做软约束（`bleSoftTracking`，底图学过本场地标签范围时；人工打点的标签表底图照旧硬约束）：
-///   有上限的软范围约束，不挡收敛；持续对不上先局部找回，找回后蓝牙还是不认再升级成全图找。
+/// Tracking and cold start are different things: cold start searches the whole map, while in tracking the position is already known and magnetics should only make small corrections. So the tracking profile:
+/// - injects no random particles across the map after locating (`randomInjectionConverged = 0`), so similar-looking distant places have no chance to "take over".
+///   Cost: with magnetics alone, a wrong start / lock in a similar-looking place cannot be corrected by magnetics itself and needs outside help (Bluetooth declareLost,
+///   region observations, the user re-pointing the start). Measured on the public dataset port: keeping one-in-a-thousand global injection, PDR P90 5.9 → 9.5 m,
+///   visual odometry 4.8 → 5.7 m; while a synthetic corridor with a 15 m start error recovered only 2/8 times over 300 m; not worth it;
+/// - does not jump straight to a distant cluster when the current one is almost gone (`keepClusterRequiresNear`); far jumps always need 15 consecutive confirmations, with no loss detection meanwhile;
+/// - an estimate on a cell without surveyed field does not count as "lost" (`zeroConfidenceOffMap = false`): pure dead reckoning is expected there;
+/// - when lost by itself (persistently low confidence), first recovers near the last reliable position (`localRecovery`): the radius grows with distance walked since losing it,
+///   new particles go only inside the circle, particles without data are not penalized; after `localRecoveryGlobalAfterCm` without recovery it goes back to a global search.
+///   When judged wrong from outside (region observation declareLost) it searches globally right away, not around the rejected position;
+/// - when the motion source changes midway (visual odometry not aligned / lost, steps take over), the caller switches parameters with `MagneticLocalizer.setOdometry`;
+/// - small-map PDR tracking uses C1's correlated Bz, Bh residual likelihood; while tracking stably the position score is down-weighted by `convergedMagWeight`.
+///   With the original likelihood, magnetics get only part of the weight after locating (`convergedMagWeight`), discounted again by the share of particle weight on cells with data
+///   (`coverageGatedMagWeight`): an unsurveyed stretch relies entirely on dead reckoning;
+/// - the magnetic likelihood is calibrated from measured residuals (`TrackingProfile.observationSigmaFloorUT` / `magneticCorrelationCm`),
+///   and the overall offset is not estimated from a single reading but from the median after a stretch accumulates (`offsetWarmupUpdates`);
+///   when the map carries a tracking likelihood calibration (`MagneticFieldMap.trackingTemperature`), PDR tracking switches to the per-particle offset likelihood
+///   (`particleOffsetFromMap`), with its strength calibrated for this map;
+/// - Bluetooth is only a soft constraint (`bleSoftTracking`, when the base map learned this venue's tag ranges; base maps from manual tag tables keep hard constraints):
+///   capped soft range constraints that do not block convergence; persistent disagreement first triggers local recovery, then escalates to a global search if Bluetooth still disagrees after recovery.
 ///
-/// 数值在公开数据集的 Python 移植上挑的（见 PR 描述），不按单条测试轨迹调。
+/// Values were chosen on the Python port of public datasets (see the PR description), not tuned to single test tracks.
 public enum TrackingProfile {
-    /// 已知起点时粒子撒开的 1σ（cm）。
+    /// 1σ (cm) of the particle spread with a known start.
     public static let startSpreadCm: Double = 50
-    /// 自己丢了之后走了这么远（cm）还没在附近找回，就改回全图找
+    /// After losing itself, if not recovered nearby within this distance (cm), go back to a global search
     public static let localRecoveryGlobalAfterCm: Double = 6000
 
-    // 地磁似然标定。数值来自公开数据集的实测残差（hpass-eval --residuals + tools/bench/mag_residuals.py：会话每 50 cm 的读数
-    // 和「全局解偏移的融合图」在真值位置的值比，扣掉每条会话的整体偏移），不是按定位结果调的。
-    // 用的是留出的数据：建图会话两折交叉（一半建图、另一半当测试，44 + 48 条会话），不用 Lab 打分的测试会话：
-    // - 残差按 Student-t（ν = 4）拟合的尺度 3.7～4.5 µT，而地图格子自己的标准差中位才 1 µT；
-    //   原来的 1.5 µT 下限让 21～30% 的读数落在 3σ 以外（t 分布应该是 5.5%），4 µT 时 5～8%；
-    // - 残差沿路的积分相关长度约 11～15 次更新（5.5～7.5 m）：地图误差、偏移误差都是成片的，每 50 cm 一次的更新远不是独立的；
-    // - 用开头一次读数估整体偏移，误差中位 3～4 µT、P90 8～14 µT；攒 20 次（10 m）取中位数，降到中位 1.5～1.9 µT。
-    // （Lab 的测试会话上量的是 t 尺度 5 µT、相关长度 6～8.5 m，结论一样；Lab 结果对下限 4 / 5 µT、相关长度 3～10 m 都不敏感。）
-    /// 观测噪声下限（µT），和地图格子的标准差合成
+    // Magnetic likelihood calibration. Values come from measured residuals on public datasets (hpass-eval --residuals + tools/bench/mag_residuals.py: session readings every 50 cm
+    // compared with the "globally offset-solved fused map" at the true position, minus each session's overall offset), not tuned on positioning results.
+    // Held-out data was used: two-fold cross-validation over mapping sessions (half mapping, half testing, 44 + 48 sessions), not the Lab-scored test sessions:
+    // - Student-t (ν = 4) fits give residual scales of 3.7–4.5 µT, while the median std dev of map cells themselves is only 1 µT;
+    //   the old 1.5 µT floor put 21–30% of readings outside 3σ (a t distribution should give 5.5%), and 5–8% at 4 µT;
+    // - the integrated correlation length of residuals along the path is about 11–15 updates (5.5–7.5 m): map and offset errors come in patches, so updates every 50 cm are far from independent;
+    // - estimating the overall offset from the first reading gives median error 3–4 µT, P90 8–14 µT; the median over 20 updates (10 m) brings the median down to 1.5–1.9 µT.
+    // (On Lab test sessions the t scale was 5 µT and correlation length 6–8.5 m, with the same conclusion; Lab results are insensitive to floors of 4 / 5 µT and correlation lengths of 3–10 m.)
+    /// Observation noise floor (µT), combined with the map cell std dev
     public static let observationSigmaFloorUT: Double = 4
-    /// 地磁残差的相关长度（cm）：走这么远才算一次独立的地磁观测
+    /// Correlation length of magnetic residuals (cm): one independent magnetic observation per this distance walked
     public static let magneticCorrelationCm: Double = 600
-    /// 定到之后攒这么多次更新的残差再估整体偏移（中位数），之后用最近 `offsetMedianWindow` 次的中位数慢慢跟
+    /// After locating, estimate the overall offset (median) once this many updates of residuals accumulate, then follow slowly with the median of the last `offsetMedianWindow`
     public static let offsetWarmupUpdates = 20
     public static let offsetMedianWindow = 60
-    /// 跟踪时的「丢了」置信度门限（全局默认 0.2）。置信度 = 簇质量 × (1 − 不确定度 / confidenceScaleCm)；
-    /// 地磁按相关长度变软之后粒子云如实地宽了，0.2 会在位置其实没错的路段频繁判丢（Lab：误差中位 0.8 m 时 16% 的时间
-    /// 不报位置，App 里就是位置冻住）。0.1 时公开基准覆盖 94～100%，错定 ≤ 1%（计步）。
+    /// "Lost" confidence threshold while tracking (global default 0.2). Confidence = cluster mass × (1 − uncertainty / confidenceScaleCm);
+    /// with magnetics softened by the correlation length, the particle cloud is honestly wider, and 0.2 frequently declares loss on stretches where the position is actually fine (Lab: with median error 0.8 m, 16% of the time
+    /// without a position, which freezes the position in the App). At 0.1 public benchmark coverage is 94–100% with wrong fixes ≤ 1% (PDR).
     public static let lostConfidence: Double = 0.1
-    /// 用过外部位置先验（蓝牙 / 区域观测）之后的「丢了」门限：照旧 0.2。有蓝牙时判丢 → 局部找回 / 蓝牙拉回很快，
-    /// 而门限放宽到 0.1 会让锁错的位置多显示很久（Lab public/pdr/track-mag-radio：0.1 时错定 8.9%、P90 4.1 m，
-    /// 0.2 时 4.4%、3.0 m，覆盖 99% → 92%；0.12 / 0.14 / 0.16 在中间，单调）。
+    /// "Lost" threshold after an external position prior (Bluetooth / region observation) was used: still 0.2. With Bluetooth, declaring loss → local recovery / Bluetooth pull-back is quick,
+    /// while relaxing to 0.1 keeps wrong locks on screen much longer (Lab public/pdr/track-mag-radio: at 0.1 wrong fixes 8.9%, P90 4.1 m;
+    /// at 0.2 4.4%, 3.0 m, coverage 99% → 92%; 0.12 / 0.14 / 0.16 in between, monotonic).
     public static let lostConfidenceWithExternalPrior: Double = 0.2
 
-    /// 分携带模式的运动 / 观测参数（航向偏差先验、随机游走、步长比例 σ、K、步内航向噪声、特征权重、噪声下限）。
-    /// 现在是 `CarryMotionTable.placeholder`：**每个数值都待自采 iPhone 双机数据标定**，RIDI / NILoc 派生的数字已作废。
-    /// 只在 `MagneticConfig.carryModeAdaptive` 打开时起作用（`MagneticLocalizer.setCarryMode` / `apply`）。
+    /// Per-carry-mode motion / observation parameters (heading offset prior, random walk, step scale σ, K, intra-step heading noise, feature weights, noise floor).
+    /// Currently `CarryMotionTable.placeholder`: **every value is to be calibrated on our own two-iPhone data**; numbers derived from RIDI / NILoc are void.
+    /// Only active when `MagneticConfig.carryModeAdaptive` is on (`MagneticLocalizer.setCarryMode` / `apply`).
     public static func motion(for mode: CarryMode) -> CarryMotionParameters { CarryMotionTable.placeholder[mode] }
 }
 
 public extension MagneticConfig {
-    /// 按携带模式改地磁观测和运动随机游走参数（来自 `carryTable`）。只在 `carryModeAdaptive` 打开、模式是携带姿态、
-    /// 运动来源不是视觉里程计（视觉里程计的位移和航向与携带方式无关）时才改；返回是否改了。
-    /// 不动 `initialHeadingBiasSigmaDeg`：航向偏差的重撒由 `MagneticLocalizer.carryModeChanged` 按事件来。
+    /// Changes magnetic observation and motion random-walk parameters by carry mode (from `carryTable`). Only when `carryModeAdaptive` is on, the mode is a carry pose,
+    /// and the motion source is not visual odometry (visual odometry displacement and heading do not depend on how the phone is carried); returns whether anything changed.
+    /// `initialHeadingBiasSigmaDeg` is left alone: heading offset respreading is event-driven via `MagneticLocalizer.carryModeChanged`.
     @discardableResult
     mutating func applyCarryMode(_ mode: CarryMode) -> Bool {
         guard carryModeAdaptive, mode.isCarryPosture, trackingOdometry != .vio else { return false }
@@ -86,11 +86,11 @@ public extension MagneticConfig {
 }
 
 public extension MagneticConfig {
-    /// 已知起点的跟踪配置档。
+    /// Known-start tracking profile.
     /// - Parameters:
-    ///   - odometry: 运动来源。
-    ///   - headingKnown: 起始朝向是否知道（用户在屏幕上指过 / 面朝下一个点位）。不知道时调用方 reset 时要传 headingUnknown。
-    ///   - mapAreaM2: 地图外框面积；实时定位和回放传入，小场地沿用冷启动的无罗盘航向。nil 保持原档。
+    ///   - odometry: motion source.
+    ///   - headingKnown: whether the initial heading is known (pointed on screen by the user / facing the next point). When unknown, callers must pass headingUnknown to reset.
+    ///   - mapAreaM2: area of the map bounding box; passed by live positioning and replay, small venues keep the compass-free cold-start heading. nil keeps the original profile.
     static func tracking(odometry: OdometrySource, headingKnown: Bool = true, mapAreaM2: Double? = nil) -> MagneticConfig {
         var c = MagneticConfig()
         c.trackingHeadingKnown = headingKnown
@@ -109,19 +109,19 @@ public extension MagneticConfig {
         c.wallCornerPassMotion = c.wallTangentMotion
         c.wallFlankProposals = c.wallTangentMotion
         c.wallSupportedLaneMotion = c.wallTangentMotion
-        // 已有位置锚点：靠近墙也可能是转弯前的合法一步，不用净空重排粒子。
-        // 硬碰撞和受阻后的恢复照旧；未知起点首锁后的净空先验由 liveColdStart 单独开启。
+        // There is already a position anchor: being near a wall may be a legitimate step before a turn, so particles are not re-ranked by clearance.
+        // Hard collisions and recovery after being blocked work as before; the clearance prior after an unknown-start first lock is enabled separately by liveColdStart.
         c.wallClearancePrior = false
-        // 混合偏移：没定到按起伏找，定到后估出整体偏移再按绝对值比（每次读数的整体水平会差 10～16 µT）
+        // Mixed offset: search by undulation before locating; after locating, estimate the overall offset and compare absolute values (the overall level differs by 10–16 µT between readings)
         c.hybridOffset = true
-        // 以垂直分量 Bz 为主：人掉头时手机偏置的估计误差会让 Bh 和 |B| 的误差反过来，Bz 不受影响
+        // Mostly the vertical component Bz: when a person turns around, errors in the phone bias estimate flip the errors of Bh and |B|, while Bz is unaffected
         c.featureWeights = (0.5, 1.0, 0.25)
-        // 远跳要连续确认 15 次（约 7.5 m）；收敛后粒子噪声小，不会沿「长得像」的通道滑走
+        // Far jumps need 15 consecutive confirmations (about 7.5 m); after convergence particle noise is small, so they do not slide along "similar-looking" aisles
         c.jumpConfirmUpdates = 15
         c.convergedPositionNoiseFraction = 0.03
         c.trackingOdometry = odometry
         c.setOdometryParameters(odometry)
-        // 跟踪策略
+        // Tracking strategy
         c.randomInjectionConverged = 0
         c.keepClusterRequiresNear = true
         c.zeroConfidenceOffMap = false
@@ -129,24 +129,24 @@ public extension MagneticConfig {
         c.localRecovery = true
         c.localRecoveryGlobalAfterCm = TrackingProfile.localRecoveryGlobalAfterCm
         c.coverageGatedMagWeight = true
-        // 似然标定（只在跟踪档里；冷启动和全局默认值不变）
+        // Likelihood calibration (tracking profile only; cold start and global defaults unchanged)
         c.observationSigmaFloorUT = TrackingProfile.observationSigmaFloorUT
         c.magneticCorrelationCm = TrackingProfile.magneticCorrelationCm
         c.offsetWarmupUpdates = TrackingProfile.offsetWarmupUpdates
         c.offsetMedianWindow = TrackingProfile.offsetMedianWindow
-        // 地图带跟踪似然标定（建图时交叉验证量出，见 TrackingCalibration）时，计步跟踪改用「每个粒子自己估偏移」的似然，
-        // 温度取地图的；没标定 / 标出来图上没有米级信息的照旧用上面这套
+        // When the map carries a tracking likelihood calibration (measured by cross-validation at build time, see TrackingCalibration), PDR tracking uses the "per-particle offset" likelihood
+        // with the map's temperature; without calibration / when the map has no metre-level information, the set above is used as before
         c.particleOffsetFromMap = true
         c.lostConfidence = TrackingProfile.lostConfidence
         c.lostConfidenceWithExternalPrior = TrackingProfile.lostConfidenceWithExternalPrior
         c.bleSoftTracking = true
-        // 报的不确定度用误差模型（ReportedUncertainty），不用簇内散布（太自信）
+        // Reported uncertainty uses the error model (ReportedUncertainty), not the in-cluster spread (overconfident)
         c.honestUncertainty = true
         return c
     }
 
-    /// 跟踪档的跟踪策略（和 `tracking(odometry:)` 里「跟踪策略」那几项同值），冷启动定到之后打开
-    /// （`trackingAfterColdConvergence`）。只改策略，不改似然标定和运动参数。
+    /// Tracking strategy of the tracking profile (same values as the "tracking strategy" items in `tracking(odometry:)`), enabled after a cold-start lock
+    /// (`trackingAfterColdConvergence`). Changes strategy only, not likelihood calibration or motion parameters.
     mutating func applyTrackingStrategy() {
         jumpConfirmUpdates = max(jumpConfirmUpdates, 15)
         randomInjectionConverged = 0
@@ -158,7 +158,7 @@ public extension MagneticConfig {
         lostConfidenceWithExternalPrior = TrackingProfile.lostConfidenceWithExternalPrior
     }
 
-    /// 跟踪档换运动来源（只改和运动来源有关的那几项）。不是跟踪档时什么都不做。
+    /// Switches the tracking profile's motion source (only the items tied to it). Does nothing when not the tracking profile.
     mutating func applyTrackingOdometry(_ odometry: OdometrySource) {
         guard trackingOdometry != nil else { return }
         trackingOdometry = odometry
@@ -169,25 +169,25 @@ public extension MagneticConfig {
         let d = MagneticConfig()
         switch odometry {
         case .vio:
-            // 视觉里程计的位移和航向都比计步准得多，粒子不用撒那么开
+            // Visual odometry displacement and heading are much more accurate than steps; particles need not spread as far
             initialHeadingBiasSigmaDeg = 5
             headingBiasWalkDegPerM = 1
             positionNoiseFraction = 0.04
             initialScaleSigma = 0.03
             scaleWalkPerM = 0.003
-            // 推算本身已经很准（公开数据集：中位 0.3 m），地磁只做很小的修正
+            // Dead reckoning itself is already accurate (public dataset: median 0.3 m); magnetics only make very small corrections
             convergedMagWeight = pinnedConvergedMagWeight ?? 0.1
             reportScaleSigma = ReportedUncertainty.vioScaleSigma
         case .pdr:
-            // 起始朝向来自「面朝下一个点位」/ 在屏幕上指，比视觉里程计粗：8～10°
+            // The initial heading comes from "facing the next point" / pointing on screen, coarser than visual odometry: 8–10°
             initialHeadingBiasSigmaDeg = trackingHeadingKnown ? 10 : 30
             headingBiasWalkDegPerM = d.headingBiasWalkDegPerM
             positionNoiseFraction = d.positionNoiseFraction
-            // 步长比例先验照旧 1 + N(0, 0.06)。实测（hpass-eval --odo-out 的纯推算和真值比，调参开发集）每条会话的步长比例
-            // 跨设备在 0.83（ILC 安卓）～ 1.1～1.4（iPhone）之间，但把先验放宽（对数正态 σ 0.1～0.2、或 10～35% 的宽尾）
-            // 是有赢有输的交换：ILC 真实计步错定 30% → 15%，自采商场留一法误差中位 2.8 m → 3.3～5.6 m（10～20 个种子，越宽越差，
-            // 加粒子不改善），公开计步（public/pdr）覆盖掉 5～9 个点。试过的设置没有一个两边都不输，所以不改。
-            // 同样试过、更差的：转弯时按 0.2 × 转角额外撒航向、簇半径 4 m、朝向未知时等航向收拢再报。
+            // The step scale prior stays 1 + N(0, 0.06). Measured (hpass-eval --odo-out pure dead reckoning against truth, tuning dev set), per-session step scale
+            // ranges across devices from 0.83 (ILC Android) to 1.1–1.4 (iPhone), but widening the prior (log-normal σ 0.1–0.2, or 10–35% wide tails)
+            // is a trade with wins and losses: ILC real PDR wrong fixes 30% → 15%, own mall leave-one-out median error 2.8 m → 3.3–5.6 m (10–20 seeds; wider is worse,
+            // more particles do not help), public PDR (public/pdr) coverage drops 5–9 points. No setting tried loses on neither side, so it stays.
+            // Also tried and worse: extra heading spread of 0.2 × turn angle on turns, 4 m cluster radius, waiting for heading to converge before reporting when the heading is unknown.
             initialScaleSigma = d.initialScaleSigma
             scaleWalkPerM = d.scaleWalkPerM
             convergedMagWeight = pinnedConvergedMagWeight ?? 0.2
@@ -197,44 +197,44 @@ public extension MagneticConfig {
 }
 
 public extension MagneticConfig {
-    /// 实时定位页「未知起点」冷启动的配置档（MagneticEngine.makeLocalizer，start == nil）。评估的冷启动
-    /// （ShadowLocalizer）用视觉里程计这一套为底，所以 Lab 冷启动场景量到的就是 App 的配置。
+    /// Profile for "unknown start" cold start on the live positioning screen (MagneticEngine.makeLocalizer, start == nil). Evaluation's cold start
+    /// (ShadowLocalizer) is based on the visual odometry variant, so Lab cold-start scenarios measure the App's configuration.
     ///
-    /// 产品决定：只靠地磁冷启动不报位置（`magOnlyColdStartReports = false`）。公开商场楼层上只靠地磁冷启动的错定
-    /// 91～100%（Lab public/pdr/cold-mag-search），宁可不报，等外部位置先验（蓝牙粗定位 / 标签范围 / 贴近标签 /
-    /// 货架标识牌，都会标 `MagneticLocalizer.externalPriorApplied`）或用户在图上指起点。
+    /// Product decision: a magnetics-only cold start does not report a position (`magOnlyColdStartReports = false`). Magnetics-only cold starts on public mall floors were wrong
+    /// 91–100% of the time (Lab public/pdr/cold-mag-search); better report nothing and wait for an external position prior (Bluetooth coarse position / tag ranges / close to a tag /
+    /// shelf signs, all of which set `MagneticLocalizer.externalPriorApplied`) or for the user to point the start on the map.
     ///
-    /// 例外：小场地（地图外框面积 ≤ `magOnlyColdStartMaxAreaM2`，办公室 / 房间）只靠地磁也报位置。
-    /// 办公室没有蓝牙标签、也没有货架标识牌，按上面的规则就永远定不到；商场的错定来自几千平米里
-    /// 十几米的磁场序列能对上很多处，几百平米的房间里长得像的地方少得多。首锁和普通远跳也要有连续的新鲜磁证据。
-    /// 小场地报只靠地磁的定位，所以搜索也加强（见 `SmallMapColdStart`）：粒子更多，定到之后后台挑战者接着搜（`coldChallenger`）。
+    /// Exception: small venues (map bounding box area ≤ `magOnlyColdStartMaxAreaM2`, offices / rooms) report magnetics-only positions too.
+    /// Offices have neither Bluetooth tags nor shelf signs and would never locate under the rule above; mall wrong fixes come from a dozen metres of field sequence matching many places
+    /// across thousands of square metres, while a room of a few hundred square metres has far fewer look-alikes. First locks and ordinary far jumps still need consecutive fresh magnetic evidence.
+    /// Small venues report magnetics-only positions, so the search is strengthened too (see `SmallMapColdStart`): more particles, and a background challenger keeps searching after locating (`coldChallenger`).
     /// - Parameters:
-    ///   - visualOdometry: 视觉里程计在推粒子（ARKit 可用且打开了）。
-    ///   - mapAreaM2: 地图外框面积（m²）；nil = 不知道，按大场地处理（不报）。
+    ///   - visualOdometry: visual odometry drives the particles (ARKit available and on).
+    ///   - mapAreaM2: map bounding box area (m²); nil = unknown, treated as a large venue (no report).
     static func liveColdStart(visualOdometry: Bool, mapAreaM2: Double? = nil) -> MagneticConfig {
         var c = MagneticConfig()
-        // 冷启动时航向只来自罗盘，偏差可能很大
+        // At cold start heading comes only from the compass, possibly far off
         c.initialHeadingBiasSigmaDeg = 30
         if visualOdometry {
-            // 视觉里程计时：
-            // - 以垂直分量 Bz 为主：人掉头时，手机偏置的估计误差会让水平分量 Bh 和总强度 |B| 的误差反过来，Bz 不受影响；
-            // - 跳到远处另一个簇要连续确认 15 次（约 7.5 m）：视觉里程计一路漂移不到 1%，地磁只该做小修正；
-            // - 收敛后粒子噪声调小，不会沿着「长得像」的通道滑走。
+            // With visual odometry:
+            // - mostly the vertical component Bz: when a person turns around, errors in the phone bias estimate flip the errors of horizontal Bh and total |B|, while Bz is unaffected;
+            // - jumping to another distant cluster needs 15 consecutive confirmations (about 7.5 m): visual odometry drifts less than 1% and magnetics should only make small corrections;
+            // - after convergence particle noise is reduced so they do not slide along "similar-looking" aisles.
             c.featureWeights = (0.5, 1.0, 0.25)
             c.jumpConfirmUpdates = 15
             c.convergedPositionNoiseFraction = 0.03
         }
-        // 每次读数的整体水平会差 10～16 µT（磁力计偏置估计不同）：没定到按起伏找，定到后估出偏移再按绝对值比
+        // The overall level differs by 10–16 µT between readings (different magnetometer bias estimates): search by undulation before locating, then estimate the offset and compare absolute values
         c.hybridOffset = true
-        // 报的不确定度用误差模型（ReportedUncertainty），不用簇内散布（太自信）
+        // Reported uncertainty uses the error model (ReportedUncertainty), not the in-cluster spread (overconfident)
         c.honestUncertainty = true
         c.reportScaleSigma = visualOdometry ? ReportedUncertainty.vioScaleSigma : ReportedUncertainty.pdrScaleSigma
         let smallMap = magOnlyColdStartAllowed(mapAreaM2: mapAreaM2)
         c.magOnlyColdStartReports = smallMap
-        // 定到之后换成跟踪档（顾客都是冷启动：没有这一步，走到没采过的地方置信度清零→判丢→全图跳，
-        // 远跳确认、附近找回这些跟踪策略也永远用不上）。2026-11-30 办公室实测：走进没采过的厨房后跳回走廊 9.9 m
-        // 只在小场地开：大场地只靠地磁冷启动本来不报位置，定到多半是锁错，跟踪策略（不全图注入、远簇要确认）
-        // 只会把错的锁得更久（Lab public/pdr/cold-mag-search 中位 69.4 → 81.8 m）
+        // Switch to the tracking profile after locating (customers always cold-start: without this, walking somewhere unsurveyed zeroes confidence → loss → global jump,
+        // and tracking strategies like far-jump confirmation and nearby recovery never apply). 2026-11-30 office test: after walking into the unsurveyed kitchen it jumped 9.9 m back to the corridor
+        // Only on small venues: on large venues magnetics-only cold start does not report anyway, a lock is most likely wrong, and the tracking strategy (no global injection, confirmation for far clusters)
+        // would only hold the wrong lock longer (Lab public/pdr/cold-mag-search median 69.4 → 81.8 m)
         c.trackingAfterColdConvergence = smallMap
         c.inertialCoast = smallMap
         c.compassFreeHeading = smallMap
@@ -249,11 +249,11 @@ public extension MagneticConfig {
         c.wallSupportedLaneMotion = c.wallTangentMotion
         c.wallClearancePrior = c.wallTangentMotion
         if smallMap {
-            // PDR 冷启动从全图搜索到首锁后都用同一套 C1 似然，主滤波器与后台挑战者的证据可直接比较。
+            // PDR cold start uses the same C1 likelihood from global search through first lock, so evidence of the main filter and the background challenger is directly comparable.
             c.correlatedLikelihood = visualOdometry ? nil : .exploratory
             c.sustainedClusterEvidence = true
-            // 首锁要「只有这一处对得上」且读数不用靠很大的整体偏移才对上（2026-12-07 办公室实测锁错起点；
-            // 办公室留一法：错锁 10/15/20 m 1/2/3 → 0/0/0，首次定位中位 8.2 → 9.3 m）
+            // First lock needs "only this place matches" and readings that match without a large overall offset (2026-12-07 office test locked the wrong start;
+            // office leave-one-out: wrong locks at 10/15/20 m 1/2/3 → 0/0/0, first-fix median 8.2 → 9.3 m)
             c.coldLockAlternativeRatio = visualOdometry ? 0 : SmallMapColdStart.lockAlternativeRatio
             c.coldLockMaxBiasUT = visualOdometry ? 0 : SmallMapColdStart.lockMaxBiasUT
             c.coldStartParticleCount = SmallMapColdStart.particleCount
@@ -265,79 +265,79 @@ public extension MagneticConfig {
         return c
     }
 
-    /// 只靠地磁冷启动也报位置的地图面积上限（m²，地图外框）。办公室 / 房间几百平米，商场楼层几千平米。
+    /// Maximum map area (m², bounding box) for which a magnetics-only cold start still reports. Offices / rooms are a few hundred square metres, mall floors several thousand.
     static let magOnlyColdStartMaxAreaM2: Double = 1000
 
-    /// 这张地图上只靠地磁的冷启动报不报位置（见 `liveColdStart`）。
+    /// Whether a magnetics-only cold start reports a position on this map (see `liveColdStart`).
     static func magOnlyColdStartAllowed(mapAreaM2: Double?) -> Bool {
         guard let a = mapAreaM2, a > 0 else { return false }
         return a <= magOnlyColdStartMaxAreaM2
     }
 }
 
-/// 小场地（`MagneticConfig.magOnlyColdStartAllowed`：办公室 / 房间）只靠地磁冷启动的搜索设置。
+/// Search settings for magnetics-only cold start on small venues (`MagneticConfig.magOnlyColdStartAllowed`: offices / rooms).
 ///
-/// 冷启动不知道位置、航向，也不知道这次计步的步长比例，粒子要盖住 位置 × 航向 × 步长比例 四维。
-/// 实测计步的距离比例离 1 很远、而且每次不一样（公开 ILC 真实 IMU 手持：计步距离 / 真值 1.05～1.29；
-/// 自采办公室 iPhone 建图会话 0.36～0.92），按 1 ± 6% 撒的 6000 个粒子在几百平米里经常没有一个落在对的假设附近，
-/// 于是锁到长得像的地方；粒子权重是相对的，整团锁错之后自己判不了丢。
-/// - 粒子数：合成办公室（public/sim-office-phone，步长偏短 0.82）冷启动错定 6000 → 12000 → 24000 → 48000 个粒子
-///   65% → 52% → 42% → 37%（拐点在 24000；48000 再翻倍只多 5 个点）。只在找位置时用，定到之后照旧缩到 `particleCount`；
-/// - 挑战者（`MagneticConfig.coldChallenger`）：定到之后后台用常规冷启动的粒子数从零接着搜，另一个假设在同一段新观测上
-///   证据压过主滤波器（对数贝叶斯因子 ≥ ln 100）就换过去：合成办公室错定再 42% → 30%（ln 20 / ln 100 / ln 1000：
-///   26% / 30% / 28%，比较窗口 10 m / 20 m 一样）。
-/// 大场地不用：只靠地磁不报位置（商场上 24000 个粒子也还是 90% 错定），蓝牙 / Wi-Fi 先验在缩小范围。
+/// A cold start knows neither position, heading nor this walk's step scale, so particles must cover four dimensions: position × heading × step scale.
+/// Measured PDR distance ratios are far from 1 and vary per walk (public ILC real handheld IMU: step distance / truth 1.05–1.29;
+/// own office iPhone mapping sessions 0.36–0.92); 6000 particles spread at 1 ± 6% across a few hundred square metres often have none near the right hypothesis,
+/// and lock onto a look-alike; particle weights are relative, so once the whole cloud locks wrong it cannot detect the loss itself.
+/// - Particle count: synthetic office (public/sim-office-phone, step length short at 0.82) cold-start wrong fixes with 6000 → 12000 → 24000 → 48000 particles
+///   65% → 52% → 42% → 37% (knee at 24000; doubling to 48000 gains only 5 points). Used only while searching; after locating it shrinks back to `particleCount`;
+/// - Challenger (`MagneticConfig.coldChallenger`): after locating, a background search restarts from scratch with the regular cold-start particle count; when another hypothesis
+///   beats the main filter on the same stretch of new observations (log Bayes factor ≥ ln 100) it switches over: synthetic office wrong fixes 42% → 30% (ln 20 / ln 100 / ln 1000:
+///   26% / 30% / 28%, same with comparison windows of 10 m / 20 m).
+/// Not used on large venues: magnetics alone do not report there (even 24000 particles still give 90% wrong fixes in malls); Bluetooth / Wi-Fi priors narrow the range instead.
 public enum SmallMapColdStart {
-    /// 冷启动（找位置时）的粒子数
+    /// Particle count for cold start (while searching)
     public static let particleCount = 24000
-    /// 挑战者搜索时的粒子数（常规冷启动的数目：挑战者一直在后台跑，算力按常规冷启动给）
+    /// Particle count for the challenger search (the regular cold-start count: the challenger always runs in the background, so it gets regular cold-start compute)
     public static let challengerParticleCount = MagneticConfig().coldStartParticleCount
-    /// 首锁唯一性：簇内权重 ÷ 3 m 外全部权重（`MagneticConfig.coldLockAlternativeRatio`）。
-    /// 办公室留一法扫过 20 / 30 / 50 / 100：20 起错锁就清零，再高只是更晚定到。
+    /// First-lock uniqueness: in-cluster weight ÷ all weight beyond 3 m (`MagneticConfig.coldLockAlternativeRatio`).
+    /// Office leave-one-out swept 20 / 30 / 50 / 100: wrong locks vanish from 20 on; higher values only locate later.
     public static let lockAlternativeRatio: Double = 20
-    /// 首锁残差：簇里估出的整体偏移上限（µT，`MagneticConfig.coldLockMaxBiasUT`）。偏移先验 σ 12 µT；
-    /// 8 / 12 µT 让 10 m 内能定到的少了三成，16 µT 不明显少。
+    /// First-lock residual: maximum overall offset estimated within the cluster (µT, `MagneticConfig.coldLockMaxBiasUT`). Offset prior σ 12 µT;
+    /// 8 / 12 µT cut fixes within 10 m by about a third, 16 µT not noticeably.
     public static let lockMaxBiasUT: Double = 16
 }
 
-/// Wi-Fi 冷启动（只有 Android 能扫 Wi-Fi；评估 `--wifi`，场景 public/pdr/cold-wifi）：
-/// 第一次 Wi-Fi 指纹定位当起点，粒子按 N(定位, `seedSpreadCm`) 撒开、朝向整圆均匀；之后每次扫描给一个重尾（Student-t）
-/// 的位置观测；粒子的位置散布小于 `reportSpreadCm`、航向散布小于 `reportHeadingSpreadDeg` 才报位置
-/// （宁可不报，也不报一个没把握的），报了之后散布涨到 `holdSpreadCm` 以上才停（不在门限附近来回闪）。
+/// Wi-Fi cold start (only Android can scan Wi-Fi; evaluation `--wifi`, scenario public/pdr/cold-wifi):
+/// the first Wi-Fi fingerprint fix is the start, particles spread as N(fix, `seedSpreadCm`) with headings uniform over the circle; every later scan gives a heavy-tailed (Student-t)
+/// position observation; a position is reported only when particle position spread is below `reportSpreadCm` and heading spread below `reportHeadingSpreadDeg`
+/// (better report nothing than something uncertain); once reporting, it stops only when the spread grows above `holdSpreadCm` (no flicker around the threshold).
 ///
-/// 地磁：滤波器以跟踪档为底（只在局部，不在全图找），但地磁权重 `magneticWeight` 目前是 0。
-/// 公开数据集上量过：定到之后再按 0.02～1 的权重用地磁（混合偏移 / 只比起伏两种都试过），中位、P90、错定都变差——
-/// 单次 Wi-Fi 定位的误差在一段路上是成片偏的（同一段路连续十几次偏同一个方向），地磁跟踪从偏了几米的位置出发
-/// 会锁到旁边长得像的地方。所以现在是「Wi-Fi + 计步」，地磁这一路留着接口（权重调成正数就用上）。
+/// Magnetics: the filter is based on the tracking profile (local only, no global search), but the magnetic weight `magneticWeight` is currently 0.
+/// Measured on public datasets: using magnetics after locating with weights 0.02–1 (both mixed offset and undulation-only) made median, P90 and wrong fixes worse:
+/// single Wi-Fi fix errors are biased in patches along a stretch (a dozen consecutive fixes off in the same direction), and magnetic tracking starting from a position metres off
+/// locks onto a look-alike nearby. So for now it is "Wi-Fi + steps", with the magnetic path kept as an interface (a positive weight enables it).
 public enum WiFiColdStartProfile {
-    /// kNN 的 k
+    /// k of kNN
     public static let neighbours = 5
-    /// 起点撒开的 1σ（cm）：单次 Wi-Fi 定位中位误差约 4.5 m、P90 约 9 m
+    /// 1σ (cm) of the start spread: single Wi-Fi fix median error about 4.5 m, P90 about 9 m
     public static let seedSpreadCm: Double = 800
-    /// 每次扫描的位置观测 σ（cm）和 Student-t 的自由度
+    /// Position observation σ (cm) per scan and Student-t degrees of freedom
     public static let priorSigmaCm: Double = 500
     public static let priorNu: Double = 3
-    /// 粒子位置散布（cm）小于这个、航向散布（度）小于这个才开始报位置
+    /// Start reporting once particle position spread (cm) and heading spread (degrees) are below these
     public static let reportSpreadCm: Double = 300
     public static let reportHeadingSpreadDeg: Double = 20
-    /// 已经在报位置时，位置散布涨到这个（cm）以上才停
+    /// While reporting, stop only when position spread grows above this (cm)
     public static let holdSpreadCm: Double = 350
-    /// 定到之后地磁的权重（MagneticConfig.convergedMagWeight）。0 = 不用地磁，原因见上
+    /// Magnetic weight after locating (MagneticConfig.convergedMagWeight). 0 = magnetics unused, for the reason above
     public static let magneticWeight: Double = 0
-    /// 连续 `reseedAfterFixes` 次 Wi-Fi 定位都离粒子加权平均超过这么远（cm，3σ），就按这几次的平均重新撒粒子
-    /// （第一次定位是离群值时，跟踪档自己不判丢、不注入，拉不回来）
+    /// When `reseedAfterFixes` consecutive Wi-Fi fixes are further than this (cm, 3σ) from the particle weighted mean, respread particles around their mean
+    /// (when the first fix is an outlier, the tracking profile neither declares loss nor injects, and cannot pull back)
     public static let reseedDistanceCm: Double = 1500
     public static let reseedAfterFixes = 3
 }
 
 public extension MagneticConfig {
-    /// Wi-Fi 冷启动配置档：跟踪档（不知道朝向）为底，Wi-Fi 一直在给全局位置，所以
-    /// - 自己不判丢（不做局部找回 / 全图找）：报不报位置只看粒子散布，Wi-Fi 会把跑偏的粒子拉回来；
-    /// - 重采样注入的粒子朝向也在整圆上均匀（位姿坐标系和地图的夹角完全不知道）；
-    /// - 地磁权重见 `WiFiColdStartProfile.magneticWeight`。
+    /// Wi-Fi cold-start profile: based on the tracking profile (heading unknown), with Wi-Fi giving global positions throughout, so
+    /// - it never declares loss itself (no local recovery / global search): reporting depends only on particle spread, and Wi-Fi pulls stray particles back;
+    /// - particles injected by resampling also get headings uniform over the circle (the angle between the pose frame and the map is completely unknown);
+    /// - magnetic weight: see `WiFiColdStartProfile.magneticWeight`.
     static func wifiColdStart(odometry: OdometrySource) -> MagneticConfig {
         var c = MagneticConfig.tracking(odometry: odometry, headingKnown: false)
-        // 这个评估档持续用外部坐标观测，不按地磁覆盖切换。
+        // This evaluation profile keeps using external coordinate observations and does not switch by magnetic coverage.
         c.inertialCoast = false
         c.lostUpdates = Int.max
         c.localRecovery = false

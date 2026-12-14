@@ -5,8 +5,7 @@ reckoning (PDR), floor-plan wall constraints and a particle filter, plus route p
 Foundation only, no third-party dependencies (on Linux, system zlib for map packages).
 iOS 16 / macOS 13 and later; Linux with Swift 6.1 and `zlib1g-dev`.
 
-纯手机、不装硬件的室内定位与导航算法库（Swift）：地磁地图 + 行人惯导 + 平面图墙体约束 + 粒子滤波，外加路径规划。
-只依赖 Foundation。
+Chinese README: [README.zh-CN.md](README.zh-CN.md)
 
 This repository is the algorithm core of the HPASS project. The iOS app, the backend, and all
 maps, survey recordings and evaluation datasets are **not** part of it and are not licensed here.
@@ -26,7 +25,7 @@ The ideas we believe are new are described in [TECHNICAL_REPORT.md](TECHNICAL_RE
 | `Sources/hpass-replay`, `hpass-eval`, `hpass-build` | Command-line tools for replay, evaluation and map package building |
 
 Units: lengths in centimetres in public APIs; screen coordinates (+x right, +y down);
-`headingRad = 0` points along map +y. Code comments are mostly in Chinese.
+`headingRad = 0` points along map +y.
 
 ## Build and test
 
@@ -36,6 +35,13 @@ swift test
 ```
 
 The test suite uses synthetic maps and walks only.
+
+## Localization
+
+User-facing strings (quality hints, navigation instructions, report reasons) are English by
+default and go through `L(key, english, args...)`. An app can supply its own translations with
+`HPASSLocalization.load(json:)`, a flat JSON object from key to template with `{0}`, `{1}`
+placeholders.
 
 ## Status
 

@@ -2,14 +2,14 @@ import XCTest
 @testable import HPASSKit
 
 final class SessionRegistrationTests: XCTestCase {
-    /// 合成磁场：|B| 和 Bz 在 1～2 m 尺度上变化
+    /// Synthetic field: |B| and Bz vary on a 1–2 m scale
     private func field(_ p: Point2) -> MagneticFeature {
         let t = 45 + 6 * sin(p.x / 70) + 5 * cos(p.y / 55) + 3 * sin((p.x - p.y) / 90)
         let v = 30 + 4 * cos(p.x / 60 + p.y / 110)
         return MagneticFeature(total: t, vertical: v, horizontal: (max(t * t - v * v, 0)).squareRoot())
     }
 
-    /// 绕一个 6 m × 16 m 的长方形走一圈（1 m/s，50 Hz）
+    /// Walk once around a 6 m × 16 m rectangle (1 m/s, 50 Hz)
     private func loop() -> [(p: Point2, tMs: Int64)] {
         let corners = [Point2(300, 200), Point2(900, 200), Point2(900, 1800), Point2(300, 1800), Point2(300, 200)]
         var out: [(Point2, Int64)] = []
@@ -26,7 +26,7 @@ final class SessionRegistrationTests: XCTestCase {
         return out
     }
 
-    /// 真轨迹按「起点偏 + 朝向偏」歪掉后的会话
+    /// A session whose true track is skewed by "start offset + heading offset"
     private func session(_ name: String, shift: Point2, rotDeg: Double, offsetUT: Double = 0) -> SessionRegistration.Session {
         let path = loop()
         let piv = path[0].p, th = rotDeg * .pi / 180
@@ -38,7 +38,7 @@ final class SessionRegistrationTests: XCTestCase {
         return .init(name: name, samples: samples)
     }
 
-    /// 两遍修正后同一个真实位置的距离（中位，cm）
+    /// Distance between the same true position after correcting two passes (median, cm)
     private func misalignment(_ a: SessionRegistration.Session, _ ra: SessionRegistration.Rigid,
                               _ b: SessionRegistration.Session, _ rb: SessionRegistration.Rigid) -> Double {
         let d = zip(a.samples, b.samples).map { ra.apply($0.0.p).distance(to: rb.apply($0.1.p)) }.sorted()
@@ -54,12 +54,12 @@ final class SessionRegistrationTests: XCTestCase {
         let before = misalignment(s[0], .identity(pivot: s[0].samples[0].p), s[2], .identity(pivot: s[2].samples[0].p))
         let after = misalignment(s[0], r[0], s[2], r[2])
         XCTAssertGreaterThan(before, 80)
-        XCTAssertLessThan(after, 30, "c 没对齐到 a / b：\(r)")
+        XCTAssertLessThan(after, 30, "c not aligned to a / b: \(r)")
         XCTAssertLessThan(misalignment(s[0], r[0], s[1], r[1]), 20)
         XCTAssertLessThan(r[2].residualAfter ?? 99, 1.5)
     }
 
-    /// 只有两遍时同时更新不能来回「换位置」
+    /// With only two passes, simultaneous updates must not "swap positions" back and forth
     func testTwoPassesConvergeInsteadOfSwapping() {
         let s = [session("a", shift: .zero, rotDeg: 0), session("b", shift: Point2(-75, 50), rotDeg: 2)]
         let r = SessionRegistration(widthCm: 1200, heightCm: 2000, walkable: nil).solve(s)
@@ -67,7 +67,7 @@ final class SessionRegistrationTests: XCTestCase {
         XCTAssertLessThan(misalignment(s[0], r[0], s[1], r[1]), before / 3, "\(r)")
     }
 
-    /// 路上定过位置的遍不挪（只当参考）；别的遍照样对齐到它
+    /// Passes positioned along the way do not move (reference only); other passes still align to them
     func testMultiplyAnchoredPassStaysPut() {
         var s = [session("a", shift: .zero, rotDeg: 0),
                  session("b", shift: Point2(-60, 40), rotDeg: 2, offsetUT: 3)]
@@ -75,7 +75,7 @@ final class SessionRegistrationTests: XCTestCase {
         let r = SessionRegistration(widthCm: 1200, heightCm: 2000, walkable: nil).solve(s)
         XCTAssertTrue(r[0].isIdentity, "\(r[0])")
         XCTAssertLessThan(misalignment(s[0], r[0], s[1], r[1]), 30, "\(r[1])")
-        // 只有路上定过位置的遍：一个都不挪
+        // Only passes positioned along the way: none moves
         var t = s
         t[1].fixed = true
         XCTAssertTrue(SessionRegistration(widthCm: 1200, heightCm: 2000, walkable: nil).solve(t).allSatisfy(\.isIdentity))
@@ -86,12 +86,12 @@ final class SessionRegistrationTests: XCTestCase {
             .init(tMs: 0, kind: kind, map: Point2(x, 100), ar: .zero, heading: nil)
         }
         XCTAssertFalse(SessionRegistration.Session.isMultiplyAnchored([a("align", 0), a("start", 100), a("heading", 400)]))
-        XCTAssertFalse(SessionRegistration.Session.isMultiplyAnchored([a("start", 100), a("reanchor", 120)]))   // 原地再点一次
+        XCTAssertFalse(SessionRegistration.Session.isMultiplyAnchored([a("start", 100), a("reanchor", 120)]))   // tapped again in place
         XCTAssertTrue(SessionRegistration.Session.isMultiplyAnchored([a("start", 100), a("reanchor", 900)]))
         XCTAssertFalse(SessionRegistration.Session.isMultiplyAnchored([]))
     }
 
-    /// 和别的遍没有重叠时只按可走区域：穿墙的轨迹被拉回地板上
+    /// With no overlap with other passes, only the walkable area applies: a track through a wall is pulled back onto the floor
     func testPullsLonePassBackOntoFloor() {
         let floor = [[Point2(250, 150), Point2(950, 150), Point2(950, 1850), Point2(250, 1850)]]
         let wm = WalkableMap(floor: floor, obstacles: [], widthCm: 1200, heightCm: 2000)

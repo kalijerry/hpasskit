@@ -62,7 +62,7 @@ final class CompassFreeHeadingTests: XCTestCase {
         XCTAssertGreaterThan(oldBlocked, 0)
         XCTAssertGreaterThan(baselineWallHits, 0)
         corrected.step(delta: .zero, feature: nil)
-        XCTAssertNil(corrected.lastWallHits, "静止拍不能重复累加上一拍的触墙次数")
+        XCTAssertNil(corrected.lastWallHits, "a stationary tick must not re-add the previous tick's wall hits")
         XCTAssertEqual(try XCTUnwrap(baseline.estimate().headingBiasRad), 0, accuracy: 1e-7)
     }
 

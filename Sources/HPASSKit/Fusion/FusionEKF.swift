@@ -1,8 +1,8 @@
 import Foundation
 
-/// 3×3 矩阵，行优先。只在融合模块内部使用（不引入 simd）。
+/// 3×3 matrix, row-major. Used only inside the fusion module (no simd).
 struct FusionMat3 {
-    /// 9 个元素，行优先。构造时长度不对会退化成零矩阵（不崩）。
+    /// 9 elements, row-major. A wrong length at construction degrades to the zero matrix (no crash).
     private(set) var m: [Double]
 
     init(_ v: [Double]) {
@@ -42,27 +42,27 @@ struct FusionMat3 {
     }
 }
 
-/// 扩展卡尔曼滤波器，状态 **[x, y, θ]**：
-/// - x, y 单位 **米**，地图系（调用边界上再换算成 cm）；
-/// - θ 单位 rad，地图系，0 = +y，dx = L·sinθ，dy = L·cosθ（约定见 FusionTypes.swift）。
+/// Extended Kalman filter with state **[x, y, θ]**:
+/// - x, y in **metres**, map frame (converted to cm at the call boundary);
+/// - θ in rad, map frame, 0 = +y, dx = L·sinθ, dy = L·cosθ (conventions in FusionTypes.swift).
 ///
-/// 为什么选 EKF 而不是粒子滤波：
-/// 1. 本问题的非线性只来自「航向 → 位移」的三角函数，单步 0.6 m、航向 1σ 几度，
-///    一阶线性化误差远小于定位噪声（1–3 m），EKF 完全够用；
-/// 2. 输出 3 Hz、输入 50 Hz，手机上要长时间常驻，EKF 的常数级开销比几百个粒子省电得多；
-/// 3. EKF 有解析的新息协方差 S，可以直接做卡方/马氏门限剔除野点；粒子滤波要额外设计；
-/// 4. 通道约束在这里是「硬投影」而不是「多假设」。只有需要在平行通道之间做多假设跟踪时，
-///    粒子滤波才有明显优势 —— 那是后续可以换的方向。
+/// Why an EKF rather than a particle filter:
+/// 1. the only nonlinearity here is the trigonometry of "heading → displacement"; with 0.6 m steps and a heading 1σ of a few degrees,
+///    first-order linearization error is far below positioning noise (1–3 m), so an EKF is enough;
+/// 2. 3 Hz output, 50 Hz input, long-running on a phone: the EKF's constant cost uses much less power than hundreds of particles;
+/// 3. the EKF has an analytic innovation covariance S for chi-square / Mahalanobis outlier gating; a particle filter needs extra design;
+/// 4. aisle constraints are a "hard projection" here, not "multiple hypotheses". Only multi-hypothesis tracking between parallel aisles
+///    gives particle filters a clear edge; that is a possible later direction.
 ///
-/// 线程约定：值类型，由 FusionEngine 独占持有，在同一串行队列上使用。
+/// Threading: value type, owned exclusively by FusionEngine and used on its serial queue.
 struct FusionEKFState {
     var x: Double = 0
     var y: Double = 0
     var th: Double = 0
-    /// 协方差，顺序 [x, y, θ]，单位 m² / m·rad / rad²。
+    /// Covariance, order [x, y, θ], units m² / m·rad / rad².
     var p: FusionMat3 = FusionMat3.identity
 
-    /// 位置 1σ（m）：两个位置对角元的均方根。
+    /// Position 1σ (m): RMS of the two position diagonal entries.
     var posSigmaM: Double {
         let v = 0.5 * (p[0, 0] + p[1, 1])
         return v > 0 ? v.squareRoot() : 0
@@ -81,7 +81,7 @@ struct FusionEKFState {
         p[0, 0] = sigmaM * sigmaM
         p[1, 1] = sigmaM * sigmaM
         p[0, 1] = 0; p[1, 0] = 0
-        // 位置被强制重置，和航向之间原有的相关性不再成立
+        // Position was forcibly reset; its previous correlation with heading no longer holds
         p[0, 2] = 0; p[2, 0] = 0
         p[1, 2] = 0; p[2, 1] = 0
     }
@@ -93,7 +93,7 @@ struct FusionEKFState {
         p[1, 2] = 0; p[2, 1] = 0
     }
 
-    /// 航向增量（来自姿态互补滤波的陀螺积分），均值直接叠加，不确定度由 propagateTime 负责。
+    /// Heading increment (gyro integration from the attitude complementary filter); the mean is added directly, uncertainty is handled by propagateTime.
     mutating func addHeadingDelta(_ d: Double) {
         guard d.isFinite else { return }
         th = FusionMath.wrapTwoPi(th + d)
@@ -104,7 +104,7 @@ struct FusionEKFState {
         p[1, 1] += max(addVarM2, 0)
     }
 
-    /// 时间推进：位置与航向的随机游走。rate 单位分别是 m/√s 和 rad/√s。
+    /// Time propagation: random walk of position and heading. Rates in m/√s and rad/√s.
     mutating func propagateTime(dt: Double, posRate: Double, headRate: Double) {
         guard dt > 0 else { return }
         p[0, 0] += posRate * posRate * dt
@@ -112,13 +112,13 @@ struct FusionEKFState {
         p[2, 2] += headRate * headRate * dt
     }
 
-    /// 检出一步时的状态推进（PDR 航位推算）。
+    /// State propagation on a detected step (PDR dead reckoning).
     /// - Parameters:
-    ///   - lengthApplied: 实际加到均值上的位移（m）。两步之间已经内插过的部分要扣掉。
-    ///   - lengthForNoise: 本步的完整步长（m），用于雅可比和过程噪声 —— 协方差要反映整步的影响。
-    ///   - sigmaLenRel: 步长相对误差（1σ）。
-    ///   - sigmaHeadStep: 单步内的航向误差（1σ，rad）。
-    /// `directionOffset`：行走方向相对航向 θ 的偏角（后退 = π，横走 = ±π/2，见 GaitDirectionDetector）。
+    ///   - lengthApplied: displacement actually added to the mean (m). The part already interpolated between steps is subtracted.
+    ///   - lengthForNoise: full step length of this step (m), used for the Jacobian and process noise: the covariance should reflect the whole step.
+    ///   - sigmaLenRel: relative step length error (1σ).
+    ///   - sigmaHeadStep: heading error within one step (1σ, rad).
+    /// `directionOffset`: angle of walking direction relative to heading θ (backwards = π, sideways = ±π/2; see GaitDirectionDetector).
     mutating func propagateStep(lengthApplied: Double, lengthForNoise: Double,
                                 sigmaLenRel: Double, sigmaHeadStep: Double, directionOffset: Double = 0) {
         let s = sin(th + directionOffset)
@@ -129,13 +129,13 @@ struct FusionEKFState {
         x += la * s
         y += la * c
 
-        // F = ∂f/∂[x,y,θ]；用整步长度，保证位置-航向相关性与实际走过的距离一致。
+        // F = ∂f/∂[x,y,θ]; use the full step length so the position-heading correlation matches the distance actually walked.
         var f = FusionMat3.identity
         f[0, 2] = ln * c
         f[1, 2] = -ln * s
         p = f.mul(p).mul(f.transposed)
 
-        // 控制噪声 V·M·Vᵀ，M = diag(σ_L², σ_θ²)，V = [[sinθ, L·cosθ], [cosθ, −L·sinθ], [0, 1]]
+        // Control noise V·M·Vᵀ, M = diag(σ_L², σ_θ²), V = [[sinθ, L·cosθ], [cosθ, −L·sinθ], [0, 1]]
         let sl = max(sigmaLenRel, 0) * ln
         let st = max(sigmaHeadStep, 0)
         addOuter(sl, s, c, 0)
@@ -143,7 +143,7 @@ struct FusionEKFState {
         symmetrize()
     }
 
-    /// 位置观测的马氏距离平方（2 自由度），用于卡方门限。
+    /// Squared Mahalanobis distance of a position observation (2 degrees of freedom), for chi-square gating.
     func positionMahalanobis(zx: Double, zy: Double, r: Double) -> Double {
         let s00 = p[0, 0] + r
         let s01 = p[0, 1]
@@ -159,7 +159,7 @@ struct FusionEKFState {
         return d2.isFinite ? max(d2, 0) : 0
     }
 
-    /// 位置观测更新。H = [[1,0,0],[0,1,0]]，R = r·I。
+    /// Position observation update. H = [[1,0,0],[0,1,0]], R = r·I.
     mutating func updatePosition(zx: Double, zy: Double, r: Double) {
         guard zx.isFinite && zy.isFinite else { return }
         let s00 = p[0, 0] + r
@@ -171,7 +171,7 @@ struct FusionEKFState {
         let i01 = -s01 / det
         let i11 = s00 / det
 
-        // C = P·Hᵀ（P 的前两列），K = C·S⁻¹
+        // C = P·Hᵀ (first two columns of P), K = C·S⁻¹
         let c00 = p[0, 0], c01 = p[0, 1]
         let c10 = p[1, 0], c11 = p[1, 1]
         let c20 = p[2, 0], c21 = p[2, 1]
@@ -185,7 +185,7 @@ struct FusionEKFState {
         y += k10 * nx + k11 * ny
         th = FusionMath.wrapTwoPi(th + k20 * nx + k21 * ny)
 
-        // P ← P − K·(H·P)，H·P 是 P 的前两行；先取出，避免原地修改时被污染。
+        // P ← P − K·(H·P), H·P is the first two rows of P; extract first so the in-place update does not corrupt it.
         let a0 = p[0, 0], a1 = p[0, 1], a2 = p[0, 2]
         let b0 = p[1, 0], b1 = p[1, 1], b2 = p[1, 2]
         p[0, 0] -= k00 * a0 + k01 * b0
@@ -201,7 +201,7 @@ struct FusionEKFState {
         clampDiagonal()
     }
 
-    /// 航向标量观测更新。H = [0,0,1]。
+    /// Scalar heading observation update. H = [0,0,1].
     mutating func updateHeading(z: Double, r: Double) {
         guard z.isFinite else { return }
         let s = p[2, 2] + r
@@ -222,7 +222,7 @@ struct FusionEKFState {
         clampDiagonal()
     }
 
-    // MARK: - 内部
+    // MARK: - Internals
 
     /// P += σ²·v⊗v
     private mutating func addOuter(_ sigma: Double, _ v0: Double, _ v1: Double, _ v2: Double) {
@@ -245,7 +245,7 @@ struct FusionEKFState {
         let c = 0.5 * (p[1, 2] + p[2, 1]); p[1, 2] = c; p[2, 1] = c
     }
 
-    /// 数值误差可能把对角元压成负数，钳到一个很小的正数。
+    /// Numerical error can push diagonal entries negative; clamp to a tiny positive value.
     private mutating func clampDiagonal() {
         let floorPos = 1e-6      // (1 mm)²
         let floorAng = 1e-8      // ≈ (0.006°)²

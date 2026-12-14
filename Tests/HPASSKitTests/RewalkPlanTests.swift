@@ -22,7 +22,7 @@ final class RewalkPlanTests: XCTestCase {
     }
 
     func testPreassignedRolesAndAlternatingDirections() {
-        let plan = RewalkPlan(route: "环线", segment: "走廊 1", firstDirection: .reverse)
+        let plan = RewalkPlan(route: "Loop", segment: "Corridor 1", firstDirection: .reverse)
         XCTAssertEqual(plan.walks.map(\.role), [.base, .evidence, .evidence, .evidence, .evidence, .blind])
         XCTAssertEqual(plan.walks.map { $0.role.kind }, ["survey", "survey", "survey", "survey", "survey", "live"])
         XCTAssertEqual(plan.walks.map(\.direction), [.reverse, .forward, .reverse, .forward, .reverse, .forward])
@@ -37,10 +37,10 @@ final class RewalkPlanTests: XCTestCase {
         var site = utc
         site.timeZone = TimeZone(secondsFromGMT: 8 * 3600)!
         let timestamp = start(7, 16) // 00:00 on the 8th at the site
-        var plan = RewalkPlan(route: "往返线", segment: "连接段")
+        var plan = RewalkPlan(route: "Out-and-back", segment: "Link")
         let walk = try XCTUnwrap(plan.nextWalk)
         try plan.complete(walkID: walk.id, sessionID: "s1", date: timestamp,
-                          notes: "路口短暂停留", tags: ["人流", "推车"], calendar: site)
+                          notes: "Brief stop at the junction", tags: ["crowd", "trolley"], calendar: site)
         let resumed = try JSONDecoder().decode(RewalkPlan.self, from: JSONEncoder().encode(plan))
         XCTAssertEqual(resumed, plan)
         XCTAssertEqual(resumed.id, plan.id)
@@ -50,15 +50,15 @@ final class RewalkPlanTests: XCTestCase {
         XCTAssertEqual(actual.localDay, "2026-12-08")
         XCTAssertEqual(actual.dayPart, .morning)
         XCTAssertEqual(actual.sessionID, "s1")
-        XCTAssertEqual(actual.tags, ["人流", "推车"])
-        XCTAssertEqual(actual.notes, "路口短暂停留")
+        XCTAssertEqual(actual.tags, ["crowd", "trolley"])
+        XCTAssertEqual(actual.notes, "Brief stop at the junction")
         XCTAssertEqual(resumed.dayCount, 1)
         XCTAssertEqual(resumed.evidenceDayCount, 0)
         XCTAssertTrue(resumed.evidenceDayParts.isEmpty)
     }
 
     func testRecordIsOrderedAndOneSessionCannotFillTwoSlots() throws {
-        var plan = RewalkPlan(route: "环线", segment: "走廊 1")
+        var plan = RewalkPlan(route: "Loop", segment: "Corridor 1")
         let original = plan
         XCTAssertThrowsError(try plan.complete(walkID: original.walks[1].id, sessionID: "wrong-slot", date: start(1, 9)))
         XCTAssertThrowsError(try plan.complete(walkID: original.walks[0].id, sessionID: "  ", date: start(1, 9)))
@@ -71,7 +71,7 @@ final class RewalkPlanTests: XCTestCase {
     }
 
     func testBaseAndBlindExcludedFromEvidenceDiversity() throws {
-        var plan = RewalkPlan(route: "环线", segment: "走廊 1")
+        var plan = RewalkPlan(route: "Loop", segment: "Corridor 1")
         try record(&plan, day: 1, hour: 14) // base does not supply an afternoon or an independent evidence day
         for day in [2, 2, 3] { try record(&plan, day: day, hour: 9) }
         XCTAssertEqual(plan.doneCount, 4)
@@ -101,7 +101,7 @@ final class RewalkPlanTests: XCTestCase {
     }
 
     func testSuggestedSamplingScheduleFitsAndCannotUseAllSlotsInOneDay() throws {
-        var plan = RewalkPlan(route: "环线", segment: "走廊 1")
+        var plan = RewalkPlan(route: "Loop", segment: "Corridor 1")
         try record(&plan, day: 4, hour: 8) // base
         try record(&plan, day: 4, hour: 9)
         try record(&plan, day: 4, hour: 15)

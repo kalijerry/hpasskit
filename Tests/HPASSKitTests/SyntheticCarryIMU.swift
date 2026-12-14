@@ -1,16 +1,16 @@
 import Foundation
 @testable import HPASSKit
 
-// 合成「人 + 手机」刚体运动，产生 50 Hz 的 IMUSample（加速度含重力、陀螺、磁场、可选重力列 / 四元数）。
-// 全部确定性，不依赖任何真实采集；用来证明携带模式切换后的航向找回、粒子不瞬移、摆臂的步幅平均等。
+// Synthesise "person + phone" rigid-body motion producing 50 Hz IMUSample (acceleration with gravity, gyro, field, optional gravity columns / quaternion).
+// Fully deterministic, independent of any real recording; used to show heading recovery after carry-mode switches, no particle teleports, stride averaging while swinging, etc.
 //
-// 坐标系：
-// - 世界系 F（右手）：f1 = 地图 +y，f2 = 地图 +x，f3 = 上。地图航向 θ（0 = +y，dx = sinθ）就是 F 平面里的极角：
-//   行走方向在 F 里是 (cosθ, sinθ, 0)，绕 f3 逆时针 = θ 增大 = 引擎约定里的 ω_up > 0。
-// - 身体系 B：b1 前、b2 左、b3 上。
-// - 设备系 D：x 右、y 顶、z 屏幕法线（Android 约定；平放屏幕朝上时加速度 ≈ (0, 0, +9.81)）。
+// Frames:
+// - World frame F (right-handed): f1 = map +y, f2 = map +x, f3 = up. Map heading θ (0 = +y, dx = sinθ) is the polar angle in the F plane:
+//   the walking direction in F is (cosθ, sinθ, 0); counter-clockwise about f3 = θ increasing = ω_up > 0 in the engine convention.
+// - Body frame B: b1 forward, b2 left, b3 up.
+// - Device frame D: x right, y top, z screen normal (Android convention; flat with screen up gives acceleration ≈ (0, 0, +9.81)).
 
-/// 3×3 旋转矩阵，行优先。`rows(r0, r1, r2)`：新坐标系的三个轴在旧坐标系里的表示 → v_new = R·v_old。
+/// 3×3 rotation matrix, row-major. `rows(r0, r1, r2)`: the new frame's three axes expressed in the old frame → v_new = R·v_old.
 struct Rot3 {
     var m: [Double]
 
@@ -33,7 +33,7 @@ struct Rot3 {
     }
     var transposed: Rot3 { Rot3([self[0, 0], self[1, 0], self[2, 0], self[0, 1], self[1, 1], self[2, 1], self[0, 2], self[1, 2], self[2, 2]]) }
 
-    /// 把向量绕 `axis`（单位）转 `angle` 的主动旋转（Rodrigues）。
+    /// Active rotation of a vector about `axis` (unit) by `angle` (Rodrigues).
     static func axisAngle(_ axis: FusionVec3, _ angle: Double) -> Rot3 {
         let a = axis.normalized, c = cos(angle), s = sin(angle), t = 1 - c
         return Rot3([t * a.x * a.x + c, t * a.x * a.y - s * a.z, t * a.x * a.z + s * a.y,
@@ -41,7 +41,7 @@ struct Rot3 {
                      t * a.x * a.z - s * a.y, t * a.y * a.z + s * a.x, t * a.z * a.z + c])
     }
 
-    /// 旋转向量（轴 × 角）：R = exp([v]×)。
+    /// Rotation vector (axis × angle): R = exp([v]×).
     var rotationVector: FusionVec3 {
         let tr = self[0, 0] + self[1, 1] + self[2, 2]
         let c = FusionMath.clamp((tr - 1) / 2, -1, 1)
@@ -49,14 +49,14 @@ struct Rot3 {
         let v = FusionVec3(self[2, 1] - self[1, 2], self[0, 2] - self[2, 0], self[1, 0] - self[0, 1])
         if ang < 1e-9 { return v * 0.5 }
         if ang > Double.pi - 1e-6 {
-            // 接近 180°：轴取对角元
+            // Near 180°: take the axis from the diagonal
             let ax = FusionVec3(max(self[0, 0] + 1, 0).squareRoot(), max(self[1, 1] + 1, 0).squareRoot(), max(self[2, 2] + 1, 0).squareRoot()) * (1 / 2.0.squareRoot())
             return ax.normalized * ang
         }
         return v * (ang / (2 * sin(ang)))
     }
 
-    /// 四元数 (w, x, y, z)，表示同一个主动旋转。
+    /// Quaternion (w, x, y, z) for the same active rotation.
     var quaternion: (w: Double, x: Double, y: Double, z: Double) {
         let tr = self[0, 0] + self[1, 1] + self[2, 2]
         var w: Double, x: Double, y: Double, z: Double
@@ -77,7 +77,7 @@ struct Rot3 {
         return (w / n, x / n, y / n, z / n)
     }
 
-    /// 两个旋转之间的球面插值（t ∈ [0, 1]）：R(t) = exp(t·log(B·Aᵀ))·A。
+    /// Spherical interpolation between two rotations (t ∈ [0, 1]): R(t) = exp(t·log(B·Aᵀ))·A.
     static func slerp(_ a: Rot3, _ b: Rot3, _ t: Double) -> Rot3 {
         let d = b.mul(a.transposed).rotationVector
         guard d.norm > 1e-12 else { return a }
@@ -85,19 +85,19 @@ struct Rot3 {
     }
 }
 
-/// 携带姿态（手机相对身体），含该姿态特有的周期性运动。
+/// Carry pose (phone relative to body), with the periodic motion specific to that pose.
 enum CarryPosture: Equatable {
-    /// 看屏：顶朝前、屏幕朝上后方，屏幕倾角 tiltDeg（0 = 平放）
+    /// Looking at the screen: top forward, screen facing up and back, screen tilt tiltDeg (0 = flat)
     case texting(tiltDeg: Double)
-    /// 竖持（AR 姿势）：屏幕对着自己，向后仰 backDeg
+    /// Upright (AR pose): screen facing the user, tilted back backDeg
     case upright(backDeg: Double)
-    /// 贴耳：长轴后仰 tiltDeg，右耳 / 左耳；头部转动 ±headTurnDeg
+    /// At the ear: long axis tilted back tiltDeg, right / left ear; head turns ±headTurnDeg
     case calling(tiltDeg: Double, rightEar: Bool, headTurnDeg: Double)
-    /// 前裤兜：顶朝下、屏幕朝腿（向后）再绕竖直转 yawDeg；大腿按步幅频率前后摆 ±thighDeg
+    /// Front trouser pocket: top down, screen toward the leg (backward), then rotated yawDeg about vertical; the thigh swings ±thighDeg at stride frequency
     case pocket(yawDeg: Double, thighDeg: Double)
-    /// 右手自然下垂摆臂：手臂 ±armDeg、手腕偏航 ±wristYawDeg（步幅频率）
+    /// Right arm hanging and swinging: arm ±armDeg, wrist yaw ±wristYawDeg (stride frequency)
     case swinging(armDeg: Double, wristYawDeg: Double)
-    /// 挎包：手机竖着塞在包里，绕竖直转 yawDeg、左右晃 ±swayDeg
+    /// Shoulder bag: phone upright in the bag, rotated yawDeg about vertical, swaying ±swayDeg
     case bag(yawDeg: Double, swayDeg: Double)
 
     var carryMode: CarryMode {
@@ -112,7 +112,7 @@ enum CarryPosture: Equatable {
     }
 }
 
-/// 行走剧本：航向分段、速度、步频；姿态分段（切换用 1 s 球面插值过渡）。
+/// Walking script: heading segments, speed, cadence; pose segments (switches use a 1 s spherical interpolation).
 struct CarryScript {
     struct HeadingSeg { var fromS: Double; var headingDeg: Double }
     struct PostureSeg { var fromS: Double; var posture: CarryPosture }
@@ -126,31 +126,31 @@ struct CarryScript {
     var stepHz = 2.0
     var turnRampS = 1.0
     var transitionS = 1.0
-    /// 起点（地图 cm）
+    /// Start (map cm)
     var startCm = Point2(300, 200)
-    /// 是否写重力列 / 四元数（格式 v4）
+    /// Whether to write gravity columns / quaternion (format v4)
     var v4 = true
 }
 
-/// 一个样本的真值。
+/// Truth for one sample.
 struct CarryTruth {
     var tMs: Int64
-    /// 身体位置（地图 cm）
+    /// Body position (map cm)
     var position: Point2
-    /// 行走航向（rad，地图约定）
+    /// Walking heading (rad, map convention)
     var headingRad: Double
     var posture: CarryPosture
     var walking: Bool
 }
 
-/// 刚体运动合成器。
+/// Rigid-body motion synthesiser.
 struct CarrySim {
     static let g = FusionMath.gravity
     static let dtS = 0.02
     static let t0: Int64 = 1_700_000_000_000
 
     let script: CarryScript
-    /// 世界系磁场（µT）：按地图位置给 (Bz, Bh)，水平分量指向固定方位 `fieldAzimuthRad`
+    /// World-frame field (µT): (Bz, Bh) by map position, horizontal component toward a fixed bearing `fieldAzimuthRad`
     var field: (Point2) -> (vertical: Double, horizontal: Double) = { _ in (-42, 24) }
     var fieldAzimuthRad = 0.4
     var accNoise = 0.05, gyroNoise = 0.01, magNoise = 0.3
@@ -166,11 +166,11 @@ struct CarrySim {
         return (-2 * log(max(u1, 1e-12))).squareRoot() * cos(2 * Double.pi * u2)
     }
 
-    // MARK: 身体
+    // MARK: Body
 
     func walking(at t: Double) -> Bool { !script.pauses.contains { t >= $0.fromS && t < $0.toS } }
 
-    /// 行走航向（rad），分段 + 线性过渡
+    /// Walking heading (rad), segmented + linear transitions
     func heading(at t: Double) -> Double {
         var h = FusionMath.radians(script.headings.first?.headingDeg ?? 0)
         for (i, seg) in script.headings.enumerated() where i > 0 {
@@ -185,11 +185,11 @@ struct CarrySim {
         return FusionMath.wrapTwoPi(h)
     }
 
-    /// 身体参考点（骨盆）在 F 里的位置（m），含步行的竖直起伏、前后速度起伏、左右摆动。粗网格积分 + 解析起伏。
+    /// Position (m) of the body reference point (pelvis) in F, with walking bounce, fore-aft speed variation and side sway. Coarse-grid integration + analytic bounce.
     private func bodyPositions(dt: Double, steps: Int) -> [FusionVec3] {
         var out: [FusionVec3] = []
         out.reserveCapacity(steps)
-        var p = FusionVec3(script.startCm.y / 100, script.startCm.x / 100, 0)   // F: (地图 y, 地图 x, 上)
+        var p = FusionVec3(script.startCm.y / 100, script.startCm.x / 100, 0)   // F: (map y, map x, up)
         let fs = script.stepHz, fstride = fs / 2
         for i in 0..<steps {
             let t = Double(i) * dt
@@ -207,9 +207,9 @@ struct CarrySim {
         return out
     }
 
-    // MARK: 手机相对身体
+    // MARK: Phone relative to body
 
-    /// 姿态分段 + 过渡
+    /// Pose segments + transitions
     private func postureBlend(at t: Double) -> (a: CarryPosture, b: CarryPosture, u: Double) {
         var cur = script.postures.first?.posture ?? .texting(tiltDeg: 40)
         for (i, seg) in script.postures.enumerated() where i > 0 {
@@ -222,7 +222,7 @@ struct CarrySim {
         return (cur, cur, 0)
     }
 
-    /// 设备轴在身体系里的表示（R_DB：v_D = R·v_B）和手机相对身体参考点的位置（m，身体系）。
+    /// Device axes in the body frame (R_DB: v_D = R·v_B) and phone position relative to the body reference point (m, body frame).
     private func devicePose(_ p: CarryPosture, t: Double, walking: Bool) -> (rot: Rot3, offset: FusionVec3) {
         let fstride = script.stepHz / 2
         let osc = walking ? 1.0 : 0.0
@@ -235,7 +235,7 @@ struct CarrySim {
         switch p {
         case .texting(let tilt):
             let r = FusionMath.radians(tilt)
-            // 手里有一点自然抖动（±2.5° 俯仰，步频）
+            // A little natural hand jitter (±2.5° pitch, cadence)
             let jitter = FusionMath.radians(2.5) * sin(2 * Double.pi * script.stepHz * t + 1) * osc
             let fr = frame(y: FusionVec3(cos(r + jitter), 0, sin(r + jitter)), z: FusionVec3(-sin(r + jitter), 0, cos(r + jitter)))
             return (fr, FusionVec3(0.3, 0, 0.3))
@@ -247,19 +247,19 @@ struct CarrySim {
             let r = FusionMath.radians(tilt)
             let side: Double = right ? 1 : -1
             let base = frame(y: FusionVec3(-sin(r), 0, cos(r)), z: FusionVec3(0, side, 0))
-            // 头部左右转动：绕竖直轴，慢一点（0.3 Hz）
+            // Head turning left and right: about the vertical axis, slower (0.3 Hz)
             let yaw = FusionMath.radians(headTurn) * sin(2 * Double.pi * 0.3 * t) * osc
             let rot = base.mul(Rot3.axisAngle(FusionVec3(0, 0, 1), -yaw))
             return (rot, FusionVec3(0.05, -side * 0.1, 0.65))
         case .pocket(let yawDeg, let thighDeg):
-            // 基础：顶朝下，屏幕朝后（贴大腿）；大腿绕 b2 前后摆；骨盆 ±5° 偏航
+            // Base: top down, screen backward (against the thigh); the thigh swings about b2; pelvis ±5° yaw
             let base = frame(y: FusionVec3(0, 0, -1), z: FusionVec3(-1, 0, 0))
             let phi = FusionMath.radians(thighDeg) * sin(2 * Double.pi * fstride * t) * osc
             let pelvis = FusionMath.radians(5) * sin(2 * Double.pi * fstride * t + 0.5) * osc
             let yaw = FusionMath.radians(yawDeg) + pelvis
-            // 轴在 B 里：先俯仰再偏航 → 设备轴 = Ryaw·Rpitch·基础轴 ⇒ R_DB = base·Rpitchᵀ·Ryawᵀ
+            // Axes in B: pitch then yaw → device axes = Ryaw·Rpitch·base axes ⇒ R_DB = base·Rpitchᵀ·Ryawᵀ
             let rot = base.mul(Rot3.axisAngle(FusionVec3(0, 1, 0), -phi)).mul(Rot3.axisAngle(FusionVec3(0, 0, 1), -yaw))
-            // 手机在大腿中段，跟着大腿（= 旋转后的 −y 方向）一起摆
+            // Phone at mid-thigh, swinging with the thigh (= the rotated −y direction)
             let thigh = FusionVec3(-sin(phi), 0, -cos(phi)) * 0.25
             return (rot, FusionVec3(0.05, -0.12, -0.1) + thigh)
         case .swinging(let armDeg, let wristDeg):
@@ -273,7 +273,7 @@ struct CarrySim {
             let base = frame(y: FusionVec3(0.1, 0, 1), z: FusionVec3(0, -1, 0))
             let sway = FusionMath.radians(swayDeg) * sin(2 * Double.pi * fstride * t + 0.2) * osc
             let rot = base.mul(Rot3.axisAngle(FusionVec3(1, 0, 0), -sway)).mul(Rot3.axisAngle(FusionVec3(0, 0, 1), -FusionMath.radians(yawDeg)))
-            // 包随步伐多颠一点
+            // The bag bounces a little more with each step
             let bounce = FusionVec3(0, 0, 0.01 * sin(2 * Double.pi * script.stepHz * t + 0.9)) * osc
             return (rot, FusionVec3(-0.1, -0.25, -0.2) + bounce)
         }
@@ -288,19 +288,19 @@ struct CarrySim {
         return (Rot3.slerp(pa.rot, pb.rot, b.u), pa.offset + (pb.offset - pa.offset) * b.u)
     }
 
-    /// R_BF(θ)：F → B
+    /// R_BF(θ): F → B
     private func bodyRot(_ h: Double) -> Rot3 {
         Rot3.rows(FusionVec3(cos(h), sin(h), 0), FusionVec3(-sin(h), cos(h), 0), FusionVec3(0, 0, 1))
     }
 
-    // MARK: 生成
+    // MARK: Generation
 
-    /// 生成整段的样本和真值。
+    /// Generate samples and truth for the whole run.
     mutating func generate() -> (samples: [IMUSample], truth: [CarryTruth]) {
-        let fine = 0.005                       // 细网格做差分
+        let fine = 0.005                       // fine grid for differencing
         let n = Int(script.durationS / fine) + 3
         let body = bodyPositions(dt: fine, steps: n)
-        // 手机在 F 里的位置与姿态（细网格）
+        // Phone position and attitude in F (fine grid)
         var phonePos: [FusionVec3] = [], rots: [Rot3] = []
         phonePos.reserveCapacity(n); rots.reserveCapacity(n)
         for i in 0..<n {
@@ -317,21 +317,21 @@ struct CarrySim {
         while i + stride < n {
             let t = Double(i) * fine
             let r = rots[i]
-            // 加速度：二阶中心差分 + 重力（Android 约定：静止时读 +g 向上）
+            // Acceleration: second-order central difference + gravity (Android convention: reads +g up at rest)
             let acc = (phonePos[i + 1] - phonePos[i] * 2 + phonePos[i - 1]) * (1 / (fine * fine))
             let aF = acc + FusionVec3(0, 0, CarrySim.g)
             let aD = r.apply(aF)
-            // 角速度：R(t+h)·R(t−h)ᵀ = exp(−[ω·2h]×)
+            // Angular velocity: R(t+h)·R(t−h)ᵀ = exp(−[ω·2h]×)
             let dR = rots[i + 1].mul(rots[i - 1].transposed)
             let w = dR.rotationVector * (-1 / (2 * fine))
-            // 磁场
+            // Field
             let p = body[i]
             let mapPos = Point2(p.y * 100, p.x * 100)
             let f = field(mapPos)
             let bF = FusionVec3(f.horizontal * cos(fieldAzimuthRad), f.horizontal * sin(fieldAzimuthRad), f.vertical)
             let mD = r.apply(bF)
             let gD = r.apply(FusionVec3(0, 0, CarrySim.g))
-            let q = r.transposed.quaternion          // 设备 → 世界
+            let q = r.transposed.quaternion          // device → world
             var s = IMUSample(tMs: CarrySim.t0 + Int64((t * 1000).rounded()),
                               ax: aD.x + noise() * accNoise, ay: aD.y + noise() * accNoise, az: aD.z + noise() * accNoise,
                               gx: w.x + noise() * gyroNoise, gy: w.y + noise() * gyroNoise, gz: w.z + noise() * gyroNoise,

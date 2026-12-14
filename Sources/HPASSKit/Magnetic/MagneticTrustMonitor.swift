@@ -1,24 +1,24 @@
 import Foundation
 
-/// 判断「此刻的磁场读数还能不能信」，输出 0...1 的可信度。
+/// Decides whether the current magnetic reading can still be trusted, as a 0...1 trust value.
 ///
-/// 三个来源：
-/// 1. iOS 给的磁场精度（−1 未校准、0 低、1 中、2 高）；
-/// 2. 原始磁力计与校准后磁场之差 = 系统当前估计的硬磁偏置。它在 1 秒内突然变了，说明系统重新校准了，
-///    之后几秒的读数和地图（校准前录的）对不上；
-/// 3. 总强度明显不合理。
+/// Three sources:
+/// 1. iOS field accuracy (−1 uncalibrated, 0 low, 1 medium, 2 high);
+/// 2. raw magnetometer minus calibrated field = the system's current hard-iron bias estimate. A sudden change within 1 second means the system recalibrated,
+///    and readings over the next few seconds will not match the map (recorded before the recalibration);
+/// 3. clearly implausible total strength.
 ///
-/// 非线程安全，与其他 HPASSKit 对象一样要在同一串行队列上使用。
+/// Not thread-safe; like other HPASSKit objects, use it on one serial queue.
 public final class MagneticTrustMonitor {
     public struct Config {
-        /// 偏置在 `windowMs` 内变化超过这个值（µT）算一次重新校准。
+        /// A bias change above this (µT) within `windowMs` counts as a recalibration.
         public var jumpUT: Double = 2.0
-        /// 重新校准之后完全不信任的时长，之后线性恢复。
+        /// How long readings are fully distrusted after a recalibration; then trust recovers linearly.
         public var cooldownMs: Int64 = 3000
         public var rampMs: Int64 = 1500
         public var minNormUT: Double = 10
         public var maxNormUT: Double = 150
-        /// 用于比较偏置的两个窗口长度；两个窗口之间隔 `gapMs`。
+        /// Length of the two windows used to compare the bias; the windows are `gapMs` apart.
         public var windowMs: Int64 = 500
         public var gapMs: Int64 = 500
         public init() {}
@@ -39,9 +39,9 @@ public final class MagneticTrustMonitor {
     }
 
     /// - Parameters:
-    ///   - calibrated: 校准后的磁场（µT）
-    ///   - raw: 同一时刻附近的原始磁力计读数；没有就传 nil，跳变检测会跳过
-    ///   - accuracy: iOS 的磁场精度（−1...2）
+    ///   - calibrated: calibrated field (µT)
+    ///   - raw: raw magnetometer reading from about the same moment; pass nil if unavailable and jump detection is skipped
+    ///   - accuracy: iOS field accuracy (−1...2)
     public func update(tMs: Int64, calibrated: (Double, Double, Double),
                        raw: (Double, Double, Double)?, accuracy: Int) -> Double {
         let norm = (calibrated.0 * calibrated.0 + calibrated.1 * calibrated.1 + calibrated.2 * calibrated.2).squareRoot()
@@ -62,7 +62,7 @@ public final class MagneticTrustMonitor {
             if let jump = detectJump(now: tMs) {
                 lastJumpMs = jump
                 jumpCount += 1
-                history.removeAll()                                   // 重新开始，免得同一次跳变连着报警
+                history.removeAll()                                   // start over so one jump does not alarm repeatedly
                 history.append((tMs, (r.0 - calibrated.0, r.1 - calibrated.1, r.2 - calibrated.2)))
             }
         }
@@ -77,7 +77,7 @@ public final class MagneticTrustMonitor {
         return trust
     }
 
-    /// 最近 windowMs 的偏置平均 与 更早一个窗口的平均 比较。
+    /// Compares the mean bias over the last windowMs with the mean of an earlier window.
     private func detectJump(now: Int64) -> Int64? {
         let recent = history.filter { now - $0.t <= config.windowMs }
         let older = history.filter {

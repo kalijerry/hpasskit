@@ -1,11 +1,11 @@
 import Foundation
 
-/// 看板「路线」页用的分段数据（云端建图时导出，传到后台 /api/segments/<地图>）。
+/// Segment data for the dashboard "routes" page (exported during cloud map building, uploaded to the backend /api/segments/<map>).
 ///
-/// 每段给出「原始位置」（只做了起点 / 朝向对齐，没做多遍自动对齐、没套手动修改）的样本，
-/// 和现在实际用的变换（手动摆过的用手动的，否则用自动对齐的）。看板按 变换(原始位置) 画，
-/// 拖动 / 旋转时在现在的变换上再叠一层，存成新的手动修改（同样作用在原始位置上，见 SurveySegments.Edit）。
-/// 着色在看板里按同一套规则实时重算（SurveySegments.consistency），这里也算一份写进去。
+/// Each segment gives samples at their "raw position" (only start / heading alignment; no multi-pass automatic alignment, no manual edits),
+/// and the transform actually in use now (manual if placed by hand, otherwise automatic). The dashboard draws transform(raw position);
+/// dragging / rotating adds a layer on top of the current transform and saves it as a new manual edit (also applied to the raw position, see SurveySegments.Edit).
+/// Colouring is recomputed live in the dashboard with the same rules (SurveySegments.consistency); a copy is computed and written here as well.
 public struct SurveySegmentExport: Codable {
     public struct Transform: Codable, Equatable {
         public var dx: Double
@@ -16,30 +16,30 @@ public struct SurveySegmentExport: Codable {
     }
 
     public struct Segment: Codable {
-        /// 会话名 @ 开始时间（ms）
+        /// Session name @ start time (ms)
         public var id: String
         public var session: String
         public var t0Ms: Int64
         public var t1Ms: Int64
         public var lengthM: Double
-        /// 原始位置的样本：[x cm, y cm, |B| µT, Bz µT]（已减掉会话整体偏移），约 25 cm 一个
+        /// Samples at the raw position: [x cm, y cm, |B| µT, Bz µT] (session offset removed), about one per 25 cm
         public var raw: [[Double]]
-        /// 现在实际套的变换（手动摆过的 = 手动的，否则 = 这次建图的自动对齐；nil = 原样）
+        /// Transform actually applied now (placed by hand = the manual one, otherwise = this build's automatic alignment; nil = as is)
         public var current: Transform?
-        /// 手动摆过的话是那份修改
+        /// The edit, if placed by hand
         public var edit: Transform?
-        /// 不管手动摆放时自动对齐会放在哪（看板「复位」用）
+        /// Where automatic alignment would put it regardless of manual placement (for the dashboard "reset")
         public var auto: Transform?
         public var deleted: Bool
         public var verdict: SurveySegments.Verdict
-        /// 中点离这遍最近真值点（起点 / 长按修正）的路程（m）
+        /// Distance travelled (m) from the midpoint to this pass's nearest truth point (start / long-press correction)
         public var driftM: Double?
         public var vectorReferenceEligible: Bool? = nil
     }
 
     public struct Session: Codable {
         public var name: String
-        /// 质量筛选的结果（整遍不用时 false + 原因）
+        /// Quality screening result (false + reason when the whole pass is unused)
         public var kept: Bool
         public var reason: String?
     }
@@ -50,7 +50,7 @@ public struct SurveySegmentExport: Codable {
         public var minOverlapM: Double
         public var greenUT: Double
         public var yellowUT: Double
-        /// 「能不能验证」的试挪距离（cm）和残差至少要涨多少（µT），见 SurveySegments.ConsistencyConfig
+        /// Trial shift distance (cm) and minimum residual increase (µT) for "can it be verified"; see SurveySegments.ConsistencyConfig
         public var probeCm: Double? = nil
         public var minContrastUT: Double? = nil
         public var vector: SurveySegments.VectorConfig? = nil
@@ -62,14 +62,14 @@ public struct SurveySegmentExport: Codable {
     public var thresholds: Thresholds
     public var sessions: [Session]
     public var segments: [Segment]
-    /// 各色段数
+    /// Segment count per colour
     public var counts: [String: Int]
     /// When present, rows with three extra columns append map +x, map +y and up in µT.
     public var vectorFrame: String? = nil
 
-    /// - rigid: 每遍的自动对齐修正（云端出图结果 ProductionBuild.rigid；全部没过质量筛选时传空）
-    /// - quality: 质量筛选结果
-    /// - edits: 后台存的手动修改
+    /// - rigid: per-pass automatic alignment corrections (cloud build result ProductionBuild.rigid; pass empty when none passed quality screening)
+    /// - quality: quality screening result
+    /// - edits: manual edits stored on the backend
     public static func build(mapId: String, fusion: MultiSessionFusion, sessions: [SurveySession],
                              rigid allRigid: [SessionRegistration.Rigid?], autoRigid: [SessionRegistration.Rigid?]? = nil,
                              segmentAuto: [String: [SurveySegments.Edit]] = [:],
@@ -78,7 +78,7 @@ public struct SurveySegmentExport: Codable {
                              split: SurveySegments.SplitConfig = .init(),
                              consistency: SurveySegments.ConsistencyConfig = .init(),
                              samePlaceBiases: [Int: (Double, Double, Double)] = [:]) -> SurveySegmentExport {
-        // 原始位置（不套任何修正，删掉的段也要）
+        // Raw positions (no correction applied; deleted segments included)
         var rawSessions = sessions
         for (k, bias) in samePlaceBiases where rawSessions.indices.contains(k) {
             rawSessions[k].samePlaceBias = bias
@@ -104,7 +104,7 @@ public struct SurveySegmentExport: Codable {
             }
             let vectors = SurveyMagneticVectors.build(s, report: raw.reports[k], times: sampledSpans.flatMap { $0.map(\.tMs) })
             let referenceEligible = quality[s.name].map { $0.kept && $0.droppedSpans.isEmpty } ?? true
-            // 离最近真值点（起点 / 途中长按修正）的路程：沿原始轨迹累积
+            // Distance to the nearest truth point (start / long-press correction along the way): accumulated along the raw track
             let truth = s.anchors.filter { $0.kind == "start" || $0.kind == "reanchor" }.map(\.tMs).sorted()
             let track = raw.tracks[k]
             var cum: [Double] = [0]
@@ -162,7 +162,7 @@ public struct SurveySegmentExport: Codable {
             segs[i].verdict = verdicts[i]
             if !segs[i].deleted {
                 counts[verdicts[i].grade.rawValue, default: 0] += 1
-                if verdicts[i].flat == true { counts["flat", default: 0] += 1 }   // 灰里「对得上但验证不了」的
+                if verdicts[i].flat == true { counts["flat", default: 0] += 1 }   // gray ones that "agree but cannot be verified"
             } else { counts["deleted", default: 0] += 1 }
         }
         let ss = sessions.map { s -> Session in

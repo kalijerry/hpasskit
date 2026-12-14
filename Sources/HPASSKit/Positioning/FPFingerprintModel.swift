@@ -1,16 +1,16 @@
 import Foundation
 
-// MARK: - 输入 / 输出 / 配置
+// MARK: - Input / output / configuration
 
-/// 一条 BLE 广播读数。
+/// One BLE advertisement reading.
 public struct BLEReading {
-    /// 标签 ID（与 tagToShelf 的 key 一致）
+    /// Tag ID (same as the key of tagToShelf)
     public var tagId: String
-    /// 原始 RSSI（dBm，未做跨机型校正）
+    /// Raw RSSI (dBm, without cross-device correction)
     public var rssi: Int
-    /// 0 = 基础设施侧上报，1 = 手机扫描
+    /// 0 = reported by infrastructure, 1 = phone scan
     public var type: Int
-    /// Unix 毫秒
+    /// Unix milliseconds
     public var tMs: Int64
 
     public init(tagId: String, rssi: Int, type: Int = 1, tMs: Int64) {
@@ -21,68 +21,68 @@ public struct BLEReading {
     }
 }
 
-/// 定位参数。前 11 项是外部约定的字段，后面是本实现额外暴露的可调项。
+/// Positioning parameters. The first 11 are externally agreed fields; the rest are extra tunables exposed by this implementation.
 public struct PositioningConfig {
-    /// 一次估计所用的滑动窗口长度
+    /// Sliding window length used for one estimate
     public var windowMs: Int64 = 1500
-    /// 窗口内读数少于该值时，把窗口放宽到 maxWindowMs
+    /// With fewer readings than this in the window, widen it to maxWindowMs
     public var minReadings: Int = 3
     public var maxWindowMs: Int64 = 3000
-    /// 校正后弱于该值的读数直接丢弃
+    /// Readings weaker than this after correction are dropped
     public var minRSSI: Int = -95
-    /// WKNN 的 k
+    /// k of WKNN
     public var k: Int = 4
-    /// 跨机型线性校正 rssi' = scale*rssi + offset，作用在**原始读数**上
+    /// Cross-device linear correction rssi' = scale*rssi + offset, applied to **raw readings**
     public var rssiScale: Double = 1.0
     public var rssiOffset: Double = 0.0
-    /// 是否在邻居图上做 HMM/Viterbi 平滑
+    /// Whether to apply HMM/Viterbi smoothing on the neighbour graph
     public var useGraphSmoothing: Bool = true
-    /// 转移门控用的最大步行速度
+    /// Maximum walking speed for transition gating
     public var maxSpeedCmPerSec: Double = 180
-    /// 由区间推出的 sigma 的下限
+    /// Lower bound of the sigma derived from ranges
     public var sigmaFloorDb: Double = 3.0
 
-    // --- 以下为本实现的额外可调项 ---
+    // --- Extra tunables of this implementation below ---
 
-    /// 单个货架残差的 z 截断（污染高斯 / Huber 化）。单项 log-lik 下界 = -0.5*maxZ²
+    /// z truncation of a single shelf residual (contaminated Gaussian / Huber-like). Lower bound of a single log-lik term = -0.5*maxZ²
     public var maxZ: Double = 3.0
-    /// 「证据量」上限：归一化后的平均 log-lik 乘以 min(terms, evidenceCap)。
-    /// 它决定单帧似然的最大动态范围 = evidenceCap * 0.5 * maxZ²。
+    /// "Evidence" cap: the normalized mean log-lik is multiplied by min(terms, evidenceCap).
+    /// It sets the maximum dynamic range of a single-frame likelihood = evidenceCap * 0.5 * maxZ².
     public var evidenceCap: Double = 4.0
-    /// 某点强烈期望、但本窗口完全没扫到的货架，每个扣多少（nat）
+    /// Penalty (nat) per shelf strongly expected at a point but not scanned at all in this window
     public var missPenalty: Double = 2.0
-    /// 扫到了、但该点指纹库里没有这个货架，每个扣多少（nat）
+    /// Penalty (nat) per shelf scanned but absent from that point's fingerprint
     public var unexpectedPenalty: Double = 1.0
-    /// 只有期望 RSSI 强于该值的货架才参与缺失惩罚（弱信号货架本来就会随机丢失）
+    /// Only shelves expected stronger than this take part in the miss penalty (weak shelves drop out randomly anyway)
     public var missExpectThresholdDb: Double = -80
-    /// 只有强于该值的观测才参与「意外货架」惩罚
+    /// Only observations stronger than this take part in the "unexpected shelf" penalty
     public var strongObsThresholdDb: Double = -85
-    /// 「任意点跳转」的 log 概率惩罚。必须大于 evidenceCap*0.5*maxZ²，
-    /// 否则单帧噪声就能把估计瞬移走；又不能太大，否则真实跳转恢复太慢。
+    /// Log probability penalty for "jump to any point". Must exceed evidenceCap*0.5*maxZ²,
+    /// otherwise single-frame noise could teleport the estimate; not too large either, or recovering from real jumps is too slow.
     public var jumpLogPenalty: Double = 25.0
-    /// 连续多少帧最优点的拟合都极差就重启 Viterbi
+    /// Restart Viterbi after this many consecutive frames where the best point fits very badly
     public var restartAfterBadFrames: Int = 3
-    /// 判定「拟合极差」的归一化 log-lik 阈值
+    /// Normalized log-lik threshold for "fits very badly"
     public var badFitNormThreshold: Double = -3.6
-    /// candidates 里返回几个
+    /// How many to return in candidates
     public var topCandidates: Int = 5
 
     public init() {}
 }
 
-/// 一次定位结果。
+/// One positioning result.
 public struct PositionEstimate {
     public var tMs: Int64
-    /// 厘米，场地地图坐标系
+    /// Centimetres, venue map coordinates
     public var position: Point2
-    /// 后验最大的指纹点
+    /// Fingerprint point with the largest posterior
     public var pointId: String?
     /// 0...1
     public var confidence: Double
-    /// 约 1-sigma 半径（cm）
+    /// Radius of about 1 sigma (cm)
     public var uncertaintyCm: Double
     public var readingsUsed: Int
-    /// 前几名，用于调试 / 热力图
+    /// Top few, for debugging / heat maps
     public var candidates: [(pointId: String, score: Double)]
 
     public init(tMs: Int64, position: Point2, pointId: String?, confidence: Double,
@@ -98,27 +98,27 @@ public struct PositionEstimate {
     }
 }
 
-// MARK: - 区间 → 分布
+// MARK: - Range → distribution
 
-/// 指纹库里一个 (货架, type) 的 RSSI 区间，以及由它推出的高斯参数。
+/// RSSI range of one (shelf, type) in the fingerprint database, and the Gaussian parameters derived from it.
 ///
-/// 建模假设（重要）：
-/// 指纹库只存 [min,max]，没有均值/方差/样本数。我们把区间当作该点该货架 RSSI 分布的
-/// **粗略摘要**，按「区间 ≈ 均值 ±2σ（约 95% 覆盖）」反推：
+/// Modelling assumption (important):
+/// the fingerprint database stores only [min,max], without mean / variance / sample count. We treat the range as a
+/// **rough summary** of that point's RSSI distribution for the shelf and invert "range ≈ mean ±2σ (about 95% coverage)":
 ///   mu    = (min+max)/2
 ///   sigma = max(sigmaFloorDb, (max-min)/4)
-/// 这是指纹定位里最常用的高斯似然模型（Gaussian likelihood / probabilistic
-/// fingerprinting，见 Roos et al. 2002、Youssef & Agrawala Horus 2005）的最小假设版本。
+/// This is the minimal-assumption version of the most common Gaussian likelihood model in fingerprint positioning (Gaussian likelihood / probabilistic
+/// fingerprinting, see Roos et al. 2002, Youssef & Agrawala Horus 2005).
 ///
-/// 为什么不用「区间内平顶 + 软尾」的梯形/均匀似然：
-/// 实测区间常有 10~25 dB 宽，平顶会让相邻采集点（间距 1~2 m）完全无法区分，
-/// 分辨率直接丢掉。取中点高斯保留了区间内部的判别力，代价是假定区间大致对称。
-/// sigma 下限（sigmaFloorDb）用来兜住「只采到一两帧、区间退化成一个点」的情况，
-/// 否则 sigma→0 会让该货架的似然变成硬约束。
+/// Why not a trapezoid / uniform likelihood "flat inside the range + soft tails":
+/// measured ranges are often 10–25 dB wide, and a flat top makes neighbouring survey points (1–2 m apart) indistinguishable,
+/// throwing resolution away. A Gaussian at the midpoint keeps discrimination inside the range, at the cost of assuming the range is roughly symmetric.
+/// The sigma floor (sigmaFloorDb) covers the case "only one or two frames collected, range collapsed to a point";
+/// otherwise sigma→0 would make that shelf's likelihood a hard constraint.
 ///
-/// 另外，单项 log-lik 截断到 -0.5*maxZ²（污染高斯 / Huber 化）：
-/// 真实场景里人体遮挡、货架金属反射会造成 15 dB 以上的离群读数，
-/// 不截断的话一个离群货架就能否决整个点。
+/// Also, each log-lik term is truncated to -0.5*maxZ² (contaminated Gaussian / Huber-like):
+/// in real venues body shadowing and metal shelf reflections cause outliers of 15 dB or more,
+/// and without truncation a single outlier shelf could veto a whole point.
 struct FPInterval {
     var minV: Double
     var maxV: Double
@@ -129,21 +129,21 @@ struct FPInterval {
         max(floor, (maxV - minV) * 0.25)
     }
 
-    /// 两个区间取并（指纹库里同一个 (货架,type) 出现多条时）
+    /// Union of two ranges (when the same (shelf,type) appears more than once in the database)
     func merged(with o: FPInterval) -> FPInterval {
         FPInterval(minV: Swift.min(minV, o.minV), maxV: Swift.max(maxV, o.maxV))
     }
 }
 
-/// 窗口内聚合后的「每 (货架, type) 一条」观测。
+/// Observation aggregated within the window, "one per (shelf, type)".
 struct FPObservation {
     var shelfCode: String
     var type: Int
-    /// 已做过跨机型校正
+    /// Cross-device correction already applied
     var rssi: Double
 }
 
-/// 打分用的参数快照（定位和标定用不同的一套）。
+/// Parameter snapshot for scoring (positioning and calibration use different sets).
 struct FPScoreParams {
     var sigmaFloor: Double = 3.0
     var maxZ: Double = 3.0
@@ -155,10 +155,10 @@ struct FPScoreParams {
     var strongObsThreshold: Double = -85
 }
 
-// MARK: - 指纹库索引
+// MARK: - Fingerprint database index
 
-/// 把 [FingerprintPoint] 预处理成便于打分的结构，并收集数据问题。
-/// 定位器和标定器共用它，避免重复实现似然。
+/// Preprocesses [FingerprintPoint] into a structure convenient for scoring and collects data problems.
+/// Shared by the localizer and the calibrator so the likelihood is implemented once.
 struct FPPointIndex {
 
     struct PointModel {
@@ -166,12 +166,12 @@ struct FPPointIndex {
         var position: Point2
         /// key = "shelfCode|type"
         var byShelfType: [String: FPInterval]
-        /// key = shelfCode（跨 type 取并），当精确 type 命中不到时回退
+        /// key = shelfCode (union across types), the fallback when the exact type has no match
         var byShelf: [String: FPInterval]
         var typesPresent: Set<Int>
-        /// 参与缺失惩罚的货架（期望 RSSI 够强）
+        /// Shelves taking part in the miss penalty (expected RSSI strong enough)
         var strongShelves: [String]
-        /// 邻居在 models 里的下标（已剔除不存在的 id）
+        /// Neighbour indices into models (nonexistent ids removed)
         var neighbours: [Int]
     }
 
@@ -179,7 +179,7 @@ struct FPPointIndex {
     var idToIndex: [String: Int] = [:]
     var tagToShelf: [String: String] = [:]
 
-    // 建索引时顺手记下的数据问题，供 validate() 使用
+    // Data problems noted while indexing, for validate()
     private(set) var duplicateIds: [String] = []
     private(set) var danglingNeighbours: [(point: String, neighbour: String)] = []
     private(set) var rawPoints: [FingerprintPoint] = []
@@ -188,7 +188,7 @@ struct FPPointIndex {
         self.tagToShelf = tagToShelf
         self.rawPoints = points
 
-        // 1) 去重：同一个 id 只保留第一条（后面的记入 duplicateIds）
+        // 1) Dedupe: keep only the first entry per id (later ones go into duplicateIds)
         var kept: [FingerprintPoint] = []
         var seen = Set<String>()
         var dup = Set<String>()
@@ -202,10 +202,10 @@ struct FPPointIndex {
         }
         duplicateIds = dup.sorted()
 
-        // 2) id → 下标
+        // 2) id → index
         for (i, p) in kept.enumerated() { idToIndex[p.id] = i }
 
-        // 3) 区间表
+        // 3) Range table
         var built: [PointModel] = []
         built.reserveCapacity(kept.count)
         for p in kept {
@@ -214,7 +214,7 @@ struct FPPointIndex {
             var types = Set<Int>()
             for r in p.ranges {
                 guard !r.shelfCode.isEmpty else { continue }
-                // 容错：库里偶尔 min/max 写反
+                // Tolerate min/max occasionally swapped in the database
                 let lo = Double(Swift.min(r.minRSSI, r.maxRSSI))
                 let hi = Double(Swift.max(r.minRSSI, r.maxRSSI))
                 let iv = FPInterval(minV: lo, maxV: hi)
@@ -230,7 +230,7 @@ struct FPPointIndex {
                                     neighbours: []))
         }
 
-        // 4) 邻居下标
+        // 4) Neighbour indices
         var dangling: [(String, String)] = []
         for (i, p) in kept.enumerated() {
             var nb: [Int] = []
@@ -250,20 +250,20 @@ struct FPPointIndex {
 
     var count: Int { models.count }
 
-    // MARK: 聚合
+    // MARK: Aggregation
 
-    /// 窗口内读数 → 每 (货架, type) 一条观测。
+    /// Readings in the window → one observation per (shelf, type).
     ///
-    /// 聚合策略（两级）：
-    /// 1. 同一个标签的多条读数取**均值** —— 压掉毫秒级的快衰落（Rayleigh fading）；
-    /// 2. 同一个货架上的多个标签取**最大值** —— 一个货架往往挂几十个标签，
-    ///    最强的那个代表「离该货架最近、遮挡最少」的路径，和「货架级指纹」的物理含义一致；
-    ///    取均值会被货架另一端的远标签拉低，而且结果强依赖该货架在本窗口被扫到几个标签，
-    ///    不同机型/不同扫描占空比下不稳定。
-    ///    代价：max 对噪声有正偏（约 +0.5~1 dB），由 sigma 下限吸收。
+    /// Aggregation strategy (two levels):
+    /// 1. several readings of one tag take the **mean**: suppresses millisecond fast fading (Rayleigh fading);
+    /// 2. several tags on one shelf take the **maximum**: a shelf often carries dozens of tags,
+    ///    and the strongest represents the path "closest to the shelf, least obstructed", matching the physical meaning of a "shelf-level fingerprint";
+    ///    a mean would be dragged down by distant tags at the far end of the shelf and would depend strongly on how many of its tags were scanned in this window,
+    ///    which is unstable across devices / scan duty cycles.
+    ///    Cost: max is positively biased by noise (about +0.5–1 dB), absorbed by the sigma floor.
     ///
-    /// - Parameter minRSSI: 校正**后**的下限。标定时传一个很松的值，否则 offset 会改变参与的读数集合、
-    ///   让目标函数不连续。
+    /// - Parameter minRSSI: lower bound **after** correction. Calibration passes a very loose value, otherwise offset would change the set of participating readings
+    ///   and make the objective discontinuous.
     func aggregate(_ readings: [BLEReading], scale: Double, offset: Double, minRSSI: Double)
         -> (observations: [FPObservation], types: Set<Int>, kept: Int) {
 
@@ -273,9 +273,9 @@ struct FPPointIndex {
         var kept = 0
 
         for r in readings {
-            // iOS 上 127 表示 RSSI 不可用；顺手挡掉明显非法值
+            // On iOS 127 means RSSI unavailable; also block obviously invalid values
             if r.rssi >= 0 || r.rssi < -127 { continue }
-            guard let shelf = tagToShelf[r.tagId], !shelf.isEmpty else { continue }  // 未知标签直接忽略
+            guard let shelf = tagToShelf[r.tagId], !shelf.isEmpty else { continue }  // unknown tags are ignored
             let corrected = scale * Double(r.rssi) + offset
             if corrected < minRSSI { continue }
             let key = "\(r.tagId)|\(shelf)|\(r.type)"
@@ -302,32 +302,32 @@ struct FPPointIndex {
             guard parts.count == 2, let t = Int(parts[1]) else { continue }
             obs.append(FPObservation(shelfCode: String(parts[0]), type: t, rssi: v))
         }
-        // 固定顺序，保证结果可复现
+        // Fixed order for reproducible results
         obs.sort { $0.shelfCode == $1.shelfCode ? $0.type < $1.type : $0.shelfCode < $1.shelfCode }
         return (obs, types, kept)
     }
 
-    // MARK: 似然
+    // MARK: Likelihood
 
     private func lookup(_ m: PointModel, _ shelf: String, _ type: Int) -> FPInterval? {
-        // 优先同 type；库里只采了另一个 type 时回退到跨 type 的并集。
+        // Prefer the same type; when the database only has the other type, fall back to the union across types.
         if let iv = m.byShelfType["\(shelf)|\(type)"] { return iv }
         return m.byShelf[shelf]
     }
 
-    /// 某个点的 log 似然。
+    /// Log likelihood of a point.
     ///
-    /// - 匹配上的货架：截断高斯 -0.5*min(z,maxZ)²
-    /// - 该点强烈期望、却没扫到的货架：-missPenalty（**漏检证据**，不能忽略：
-    ///   「站在 A 货架前却收不到 A 的标签」本身就是强烈的反对证据。
-    ///   -2 nat ≈ 漏检概率 0.135，和实测里「强信号标签在 1.5 s 窗口内被漏掉」的量级相当；
-    ///   用固定小惩罚而不是真正的漏检似然，是因为库里没有样本数/检测率可估。）
-    /// - 扫到了、该点库里却没有的强货架：-unexpectedPenalty（更轻，因为库的覆盖本身可能不全）
+    /// - Matched shelves: truncated Gaussian -0.5*min(z,maxZ)²
+    /// - Shelves strongly expected at the point but not scanned: -missPenalty (**miss evidence**, which cannot be ignored:
+    ///   "standing in front of shelf A without hearing A's tags" is itself strong evidence against.
+    ///   -2 nat ≈ miss probability 0.135, the same order as "strong tags missed within a 1.5 s window" in measurements;
+    ///   a fixed small penalty rather than a true miss likelihood because the database has no sample counts / detection rates to estimate one.)
+    /// - Strong shelves scanned but absent from the point's database entry: -unexpectedPenalty (lighter, since database coverage may itself be incomplete)
     ///
-    /// 归一化：先对参与项数取平均（= 各项似然的几何平均），再乘以
-    /// min(项数, evidenceCap)。这样
-    ///   (a) 覆盖货架多的点不会因为乘了更多项而被系统性压低；
-    ///   (b) 单帧似然的动态范围被 evidenceCap 钉死，HMM 的跳转惩罚才有确定的安全边界。
+    /// Normalization: first average over participating terms (= geometric mean of the term likelihoods), then multiply by
+    /// min(term count, evidenceCap). So
+    ///   (a) points covering many shelves are not systematically pushed down by multiplying more terms;
+    ///   (b) the dynamic range of a single-frame likelihood is pinned by evidenceCap, giving the HMM jump penalty a definite safety margin.
     func logLikelihood(_ obs: [FPObservation], at i: Int, params p: FPScoreParams)
         -> (normalized: Double, scaled: Double, matched: Int, terms: Int) {
 
@@ -360,7 +360,7 @@ struct FPPointIndex {
         }
 
         guard terms > 0 else {
-            // 完全没有可比项：给最差分，避免「空区间的点」凭空夺冠
+            // No comparable terms at all: give the worst score so "points with empty ranges" cannot win out of nowhere
             let worst = -0.5 * p.maxZ * p.maxZ
             return (worst, worst * p.evidenceCap, 0, 0)
         }

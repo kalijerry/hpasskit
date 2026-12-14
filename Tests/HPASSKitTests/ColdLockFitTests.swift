@@ -1,11 +1,11 @@
 import XCTest
 @testable import HPASSKit
 
-/// 首锁前的唯一性 + 残差检查（`MagneticConfig.coldLockAlternativeRatio` / `coldLockMaxBiasUT`）。
-/// 2026-12-07 办公室实测：冷启动走 3～5 m 就锁，起点整体偏了几米；有一次读数比地图里任何地方都强，照样锁了。
+/// Uniqueness + residual check before the first lock (`MagneticConfig.coldLockAlternativeRatio` / `coldLockMaxBiasUT`).
+/// 2026-12-07 office field test: cold start locked after 3–5 m with the start offset by several metres; once the readings were stronger than anywhere on the map and it still locked.
 final class ColdLockFitTests: XCTestCase {
 
-    /// 沿 x 变化、不重复的磁场
+    /// A field varying along x without repeats
     private func unique(_ xCm: Double) -> MagneticFeature {
         let x = xCm / 100
         let bz = -42 + 6 * sin(0.9 * x) + 4 * sin(0.37 * x + 1) + 2 * sin(1.7 * x + 0.5)
@@ -13,7 +13,7 @@ final class ColdLockFitTests: XCTestCase {
         return MagneticFeature(total: (bz * bz + bh * bh).squareRoot(), vertical: bz, horizontal: bh)
     }
 
-    /// 每 10 m 重复一次的磁场：只靠地磁永远分不出是哪一段
+    /// A field repeating every 10 m: magnetics alone can never tell which stretch it is
     private func periodic(_ xCm: Double) -> MagneticFeature {
         unique(xCm.truncatingRemainder(dividingBy: 1000) + 1000)
     }
@@ -42,7 +42,7 @@ final class ColdLockFitTests: XCTestCase {
         return c
     }
 
-    /// 走 `steps` 步（每步 25 cm），返回第一次定到时走了多少步（nil = 没定到）
+    /// Walk `steps` steps (25 cm each); return how many steps until the first fix (nil = no fix)
     private func firstLock(field: MagneticFieldMap, reading: (Double) -> MagneticFeature, gated: Bool,
                            steps: Int = 120) -> Int? {
         let loc = MagneticLocalizer(field: field, config: office(gated: gated), seed: 11)
@@ -70,19 +70,19 @@ final class ColdLockFitTests: XCTestCase {
         XCTAssertEqual(MagneticConfig.tracking(odometry: .pdr).coldLockMaxBiasUT, 0)
     }
 
-    /// 地图上可以分辨的走廊：检查打开后照样定到
+    /// A corridor distinguishable on the map: still fixes with the check on
     func testUniqueCorridorStillLocks() {
         let f = world(unique)
         XCTAssertNotNil(firstLock(field: f, reading: unique, gated: true))
     }
 
-    /// 磁场每 10 m 重复：哪一段都一样对得上，不该宣布定到
+    /// Field repeats every 10 m: every stretch matches equally, must not declare a fix
     func testRepeatingCorridorDoesNotLock() {
         let f = world(periodic)
         XCTAssertNil(firstLock(field: f, reading: periodic, gated: true))
     }
 
-    /// 读数整体比地图强 30 µT（地图里没有这么强的地方）：起伏对得上也不锁
+    /// Readings 30 µT stronger than the map everywhere (no place on the map is that strong): no lock even if the undulation matches
     func testLargeFieldOffsetDoesNotLock() {
         let f = world(unique)
         let shifted: (Double) -> MagneticFeature = { x in

@@ -83,17 +83,17 @@ public struct RewalkPlan: Codable, Equatable, Identifiable {
     /// Protect the fixed evidence budget before starting: after this walk, can the remaining
     /// slots still cover the missing dates and both halves of the day? Other roles cannot help.
     public func reasonCannotStart(at date: Date, calendar: Calendar = .current) -> String? {
-        guard let nextWalk else { return "本段复走已完成。" }
+        guard let nextWalk else { return L("rewalk.done", "All re-walks for this segment are done.") }
         guard nextWalk.role == .evidence else { return nil }
         let remaining = walks.filter { $0.role == .evidence && $0.status == .todo }.count - 1
         let dates = evidenceDays.union([Self.dayKey(date, calendar: calendar)])
         let parts = evidenceDayParts.union([RewalkDayPart(date: date, calendar: calendar)])
         var needs: [String] = []
-        if dates.count + remaining < Self.requiredEvidenceDays { needs.append("尚未走过的新日期") }
+        if dates.count + remaining < Self.requiredEvidenceDays { needs.append(L("rewalk.needNewDate", "on a new date not yet walked")) }
         if parts.count + remaining < RewalkDayPart.allCases.count {
-            needs.append(parts.contains(.morning) ? "下午" : "上午")
+            needs.append(parts.contains(.morning) ? L("rewalk.needAfternoon", "in the afternoon") : L("rewalk.needMorning", "in the morning"))
         }
-        return needs.isEmpty ? nil : "为保留跨日、跨时段的独立证据，请改在" + needs.joined(separator: "的") + "复走。"
+        return needs.isEmpty ? nil : L("rewalk.changeTime", "To keep independent evidence across days and times of day, please re-walk {0}.", needs.joined(separator: L("rewalk.needsJoiner", ", ")))
     }
 
     /// Call only after the existing recorder has saved this session. Pass its actual start
@@ -101,10 +101,10 @@ public struct RewalkPlan: Codable, Equatable, Identifiable {
     public mutating func complete(walkID: UUID, sessionID: String, date: Date, notes: String = "",
                                   tags: [String] = [], calendar: Calendar = .current) throws {
         guard let i = walks.firstIndex(where: { $0.status == .todo }), walks[i].id == walkID
-        else { throw RecordError("这不是当前待走的趟次。") }
+        else { throw RecordError(L("rewalk.notCurrent", "This is not the walk currently due.")) }
         let session = sessionID.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !session.isEmpty else { throw RecordError("缺少已保存的会话编号。") }
-        guard !walks.contains(where: { $0.sessionID == session }) else { throw RecordError("同一个会话不能用于两趟复走。") }
+        guard !session.isEmpty else { throw RecordError(L("rewalk.noSession", "Missing the saved session id.")) }
+        guard !walks.contains(where: { $0.sessionID == session }) else { throw RecordError(L("rewalk.sessionReused", "The same session cannot be used for two re-walks.")) }
         if let reason = reasonCannotStart(at: date, calendar: calendar) { throw RecordError(reason) }
         walks[i].date = date
         walks[i].localDay = Self.dayKey(date, calendar: calendar)

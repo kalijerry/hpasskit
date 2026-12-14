@@ -2,9 +2,9 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// 地图自愈：实时定位记录的可信度筛选、磁力计样本定位、低权重并入磁场图（合成数据）
+/// Map self-healing: trust screening of live positioning records, positioning magnetometer samples, low-weight merge into the field map (synthetic data)
 final class LiveRunTests: XCTestCase {
-    // 一条沿 y = 2000 往 +x 走的轨迹，1 m/s、10 Hz，标签每 3 m 一片（在 y = 2200）
+    // A track along y = 2000 toward +x, 1 m/s, 10 Hz, a tag every 3 m (at y = 2200)
     private let tags: [String: Point2] = Dictionary(uniqueKeysWithValues: (0..<60).map { ("t\($0)", Point2(Double($0) * 300, 2200)) })
 
     private func truth(_ sec: Double) -> Point2 { Point2(sec * 100, 2000) }
@@ -18,7 +18,7 @@ final class LiveRunTests: XCTestCase {
         }
     }
 
-    /// 人真实走到的位置附近的标签（距离 ≤ 6 m）按距离给信号
+    /// Tags near where the user really is (distance ≤ 6 m) give signal by distance
     private func ble(seconds: Int) -> [BLESample] {
         var out: [BLESample] = []
         for i in 0..<(seconds * 2) {
@@ -39,16 +39,16 @@ final class LiveRunTests: XCTestCase {
     }
 
     func testShiftedStretchIsDroppedWithNeighbours() throws {
-        // 40–60 秒整体平移 10 m：标签对不上 + 两头位置跳变
+        // 40–60 s shifted 10 m as a whole: tags disagree + position jumps at both ends
         let t = try XCTUnwrap(LiveRunLoader.trust(track: track(seconds: 120, shift: (40, 60, 1000)), ble: ble(seconds: 120), tagPositions: tags))
         XCTAssertGreaterThan(t.badCount, 0)
-        for w in 3...7 { XCTAssertFalse(t.trusted[w], "窗 \(w) 应该被丢") }       // 40–60 秒（含两头的跳变）及前后各一段
+        for w in 3...7 { XCTAssertFalse(t.trusted[w], "window \(w) should be dropped") }       // 40–60 s (including both jumps) plus one window on each side
         XCTAssertTrue(t.trusted[0] && t.trusted[1] && t.trusted[9] && t.trusted[10])
         XCTAssertTrue(t.droppedSpans.contains([30, 80]))
     }
 
     func testSmoothShiftCaughtByTags() throws {
-        // 没有跳变（慢慢漂走），只有标签能发现：整段平移 12 m 但从头到尾一致
+        // No jump (slow drift), only tags can catch it: the whole stretch shifted 12 m but consistent from start to end
         let t = try XCTUnwrap(LiveRunLoader.trust(track: track(seconds: 60, shift: (0, 60, 1200)), ble: ble(seconds: 60), tagPositions: tags))
         XCTAssertEqual(t.trusted.filter { $0 }.count, 0)
     }
@@ -56,26 +56,26 @@ final class LiveRunTests: XCTestCase {
     func testLowConfidenceRejected() throws {
         let t = try XCTUnwrap(LiveRunLoader.trust(track: track(seconds: 60, conf: 0.4), ble: ble(seconds: 60), tagPositions: tags))
         XCTAssertEqual(t.trusted.filter { $0 }.count, 0)
-        XCTAssertEqual(t.rejected["定位没把握"], t.verdicts.count)
+        XCTAssertEqual(t.rejected[LiveRunLoader.Reason.notConfident], t.verdicts.count)
     }
 
     func testNoEvidenceNotTrusted() throws {
-        // 定位自己有把握，但没有蓝牙标签 / 货架标签可以佐证：不用
+        // Positioning is confident but no BLE tags / shelf signs corroborate it: not used
         let t = try XCTUnwrap(LiveRunLoader.trust(track: track(seconds: 60), ble: [], tagPositions: tags))
         XCTAssertEqual(t.trusted.filter { $0 }.count, 0)
     }
 
     func testUnverifiedStretchBridgedOnlyNextToGood() throws {
-        // 前 40 秒有标签，后 40 秒没有：紧挨着的 2 段（20 秒）算可信，更远的不算
+        // Tags in the first 40 s, none in the last 40 s: the 2 adjacent windows (20 s) count as trusted, farther ones do not
         let b = ble(seconds: 80).filter { $0.tMs < 1_040_000 }
         let t = try XCTUnwrap(LiveRunLoader.trust(track: track(seconds: 80), ble: b, tagPositions: tags))
         XCTAssertTrue(t.trusted[3])
-        XCTAssertTrue(t.trusted[5])          // 紧挨着好段
-        XCTAssertFalse(t.trusted[7])         // 离好段太远
+        XCTAssertTrue(t.trusted[5])          // right next to good windows
+        XCTAssertFalse(t.trusted[7])         // too far from good windows
     }
 
     func testSignDisagreementDropsWindow() throws {
-        // 货架标签说人应该离这里很远
+        // Shelf signs say the user should be far from here
         let signs: [(tMs: Int64, distanceTo: (Point2) -> Double)] = [(1_025_000, { _ in 900 })]
         let t = try XCTUnwrap(LiveRunLoader.trust(track: track(seconds: 60), ble: ble(seconds: 60), tagPositions: tags, signs: signs))
         XCTAssertFalse(t.trusted[2])
@@ -84,7 +84,7 @@ final class LiveRunTests: XCTestCase {
     }
 
     func testPositionInterpolatesWithARKitMotion() {
-        // 两个可信点相隔 3 秒：前 2 秒站着、后 1 秒走完全程，按 ARKit 路程占比应在 2 秒时还在起点
+        // Two trusted points 3 s apart: standing for the first 2 s, the whole distance in the last 1 s; by ARKit path share it should still be at the start at 2 s
         let fixes = [LiveTrackRow(tMs: 0, p: Point2(0, 0), uncCm: 50, conf: 1), LiveTrackRow(tMs: 3000, p: Point2(300, 0), uncCm: 50, conf: 1)]
         var poses: [SurveySession.Pose] = []
         for i in 0...100 {
@@ -95,12 +95,12 @@ final class LiveRunTests: XCTestCase {
         let c = LiveTrustConfig()
         XCTAssertEqual(LiveRunLoader.position(at: 1500, fixes: fixes, poses: poses, config: c)?.x ?? -1, 0, accuracy: 1)
         XCTAssertEqual(LiveRunLoader.position(at: 2500, fixes: fixes, poses: poses, config: c)?.x ?? -1, 150, accuracy: 15)
-        // 间隔太大：不插值
+        // Gap too large: no interpolation
         let far = [fixes[0], LiveTrackRow(tMs: 9000, p: Point2(900, 0), uncCm: 50, conf: 1)]
         XCTAssertNil(LiveRunLoader.position(at: 4000, fixes: far, poses: poses, config: c))
     }
 
-    // MARK: 并入磁场图
+    // MARK: Merge into the field map
 
     private func f(_ x: Double) -> MagneticFeature { MagneticFeature(total: 50 + 5 * sin(x / 300), vertical: -20 + 3 * cos(x / 250), horizontal: 40 + 2 * sin(x / 400)) }
 
@@ -116,7 +116,7 @@ final class LiveRunTests: XCTestCase {
         var trackPts: [(tMs: Int64, p: Point2)] = []
         var i: Int64 = 0
         var x = 0.0
-        while x < xMax {          // 50 Hz 磁力计，1 m/s
+        while x < xMax {          // 50 Hz magnetometer, 1 m/s
             samples.append((i * 20, Point2(x, 500), f(x) + MagneticFeature(total: offset, vertical: offset, horizontal: offset)))
             if i % 5 == 0 { trackPts.append((i * 20, Point2(x, 500))) }
             x += 2; i += 1
@@ -133,16 +133,16 @@ final class LiveRunTests: XCTestCase {
         let (b, rep) = LiveFieldMerger().merge(survey: s, runs: [run(name: "ok", xMax: 6000, offset: 3)], gate: g)
         XCTAssertEqual(rep.runsUsed, 1)
         XCTAssertEqual(rep.runs[0].offset?[0] ?? 0, 3, accuracy: 0.1)
-        XCTAssertGreaterThan(rep.cellsAdded, 20)             // 4000–6000 原来没有数据
+        XCTAssertGreaterThan(rep.cellsAdded, 20)             // 4000–6000 had no data before
         let after = b.snapshot()
-        // 已覆盖的格子：偏移对齐后均值几乎不动
+        // Covered cells: the mean barely moves after offset alignment
         let k = try XCTUnwrap(s.cellIndex(Point2(1000, 500)))
         XCTAssertEqual(after.means[k * 3], before.means[k * 3], accuracy: 0.3)
-        // 新补的格子有了，值和真值接近
+        // New cells are filled with values close to the truth
         let kn = try XCTUnwrap(s.cellIndex(Point2(5000, 500)))
         XCTAssertGreaterThanOrEqual(after.counts[kn], 5)
         XCTAssertEqual(after.means[kn * 3], f(5010).total, accuracy: 1.5)
-        // 建图数据始终是主体：计数涨幅不超过一半
+        // Survey data stays the main body: counts grow by at most half
         XCTAssertLessThanOrEqual(after.counts[k], before.counts[k] + before.counts[k] / 2 + 1)
     }
 
@@ -156,11 +156,11 @@ final class LiveRunTests: XCTestCase {
         let (_, rep) = LiveFieldMerger().merge(survey: s, runs: [far, bad], gate: g)
         XCTAssertEqual(rep.runsUsed, 0)
         XCTAssertEqual(rep.cellsAdded + rep.cellsUpdated, 0)
-        XCTAssertTrue(rep.runs[0].reason?.contains("重叠不够") ?? false)
+        XCTAssertTrue(rep.runs[0].reason?.contains("Not enough overlap") ?? false)
     }
 
     func testMergeRejectsRunWhoseFieldDoesNotMatch() {
-        // 位置错了：磁场形状和建图数据对不上
+        // Wrong position: field shape disagrees with the survey data
         let s = survey(xMax: 4000)
         var wrong = run(name: "wrong", xMax: 4000, offset: 0)
         wrong.samples = wrong.samples.map { ($0.tMs, Point2(4000 - $0.p.x, $0.p.y), $0.f) }

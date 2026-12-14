@@ -1,12 +1,12 @@
 import Foundation
 
-/// 地图朝向（地图「上方」对应的罗盘方位）：从建图会话自动估。
+/// Map orientation (compass bearing of map "up"): estimated automatically from mapping sessions.
 ///
-/// 采集时手机朝前拿着走，手机罗盘方向 ≈ 行进方向；对齐好的轨迹给出同一时刻在地图上的行进方向。
-/// 两者之差就是地图上方的方位。逐会话取圆周中位，再在会话之间取中位（轨迹偏航的会话会差很多，自然被排除）。
-/// 实测某场地：三个正常会话 313° / 319° / 323°，偏航的那个 26°。
+/// During surveys the phone is held facing forward, so the phone's compass direction ≈ direction of travel; the aligned track gives the direction of travel on the map at the same moment.
+/// The difference is the bearing of map up. Take the circular median per session, then the median across sessions (sessions with a yawed track differ a lot and drop out naturally).
+/// Measured at one venue: three normal sessions 313° / 319° / 323°, the yawed one 26°.
 public enum MapBearingEstimator {
-    /// heading.csv：t_ms,magnetic_deg,true_deg,…（用 true_deg）
+    /// heading.csv: t_ms,magnetic_deg,true_deg,… (true_deg is used)
     public static func loadHeadings(_ dir: URL) -> [(tMs: Int64, deg: Double)] {
         guard let t = try? String(contentsOf: dir.appendingPathComponent("heading.csv"), encoding: .utf8) else { return [] }
         return t.split(whereSeparator: \.isNewline).dropFirst().compactMap { l in
@@ -16,7 +16,7 @@ public enum MapBearingEstimator {
         }
     }
 
-    /// 一个会话：返回（方位，中位偏差，段数）；有效段太少返回 nil
+    /// One session: returns (bearing, median deviation, segment count); nil with too few valid segments
     public static func estimate(track: [(tMs: Int64, p: Point2)], headings: [(tMs: Int64, deg: Double)]) -> (deg: Double, devDeg: Double, n: Int)? {
         guard track.count > 20, !headings.isEmpty else { return nil }
         let hs = headings.sorted { $0.tMs < $1.tMs }
@@ -38,17 +38,17 @@ public enum MapBearingEstimator {
         return (m, dev[dev.count / 2], vals.count)
     }
 
-    /// 用 App 冷启动同一套惯导罗盘估「地图 +y 轴的罗盘方位」（= `FusionConfig.magneticDeclinationDeg`，
-    /// App 里 `MagMapStore.declinationDeg` = 地图上方方位 + 180）：惯导（罗盘开、磁偏角 0）跑一遍会话，
-    /// 每 ~1 m 的推算位移方向和对齐好的轨迹方向之差，取圆周均值。
+    /// Estimates the "compass bearing of map +y" (= `FusionConfig.magneticDeclinationDeg`;
+    /// in the App `MagMapStore.declinationDeg` = map-up bearing + 180) with the same inertial compass as App cold start: run the session through the inertial engine (compass on, declination 0)
+    /// and take the circular mean of the difference between the dead-reckoned direction over every ~1 m and the aligned track's direction.
     ///
-    /// 磁力计用「原始 − App 标定的偏置」（`bias`，App 有偏置存档时实时定位就是这样喂惯导的）；没有偏置返回 nil。
-    /// 房间图（办公室、小店）以前不估朝向（只用 heading.csv 估、而且只给有通道的商场图），冷启动只能整圆猜朝向，
-    /// 在磁场平、走直线的地方分不清来回两个方向（门店 A 2026-11-25：估计点和真人反着走）。
+    /// The magnetometer is "raw − App-calibrated bias" (`bias`; this is how live positioning feeds the inertial engine when the App has a saved bias); returns nil without a bias.
+    /// Room maps (offices, small shops) used to get no orientation (only estimated from heading.csv, and only for mall maps with aisles), so cold start could only guess heading over the full circle,
+    /// and on flat-field straight stretches could not tell the two directions apart (Store A 2026-11-25: the estimate walked opposite to the real person).
     public static func estimateDeclination(session s: SurveySession, track: [(tMs: Int64, p: Point2)],
                                            bias: (Double, Double, Double)?) -> (deg: Double, devDeg: Double, n: Int)? {
-        // 只在有 App 标定偏置时估：没有偏置的磁场（iOS 校准、公开数据集的 Android 校准值）罗盘不可靠，
-        // Lab 公开 ILC 冷启动场景用它估了朝向反而退步（public/imu/cold-mag-radio 5.7 → 13.0 m）
+        // Estimate only with an App-calibrated bias: without one (iOS calibration, Android calibrated values in public datasets) the compass is unreliable;
+        // the Lab public ILC cold-start scenario got worse when using it for orientation (public/imu/cold-mag-radio 5.7 → 13.0 m)
         guard let bias, track.count > 20, !s.imu.isEmpty, !s.raw.isEmpty else { return nil }
         let f = FusionEngine.live(corridors: [], start: .zero, headingRad: nil, compass: true, declinationDeg: 0)
         let raw = s.raw.sorted { $0.tMs < $1.tMs }
@@ -81,16 +81,16 @@ public enum MapBearingEstimator {
         return (m, dev[dev.count / 2], vals.count)
     }
 
-    /// 惯导罗盘估的（`estimateDeclination`）会话能接受的中位偏差（°）。罗盘稳的场地才给朝向：
-    /// 门店 A（2026-11-25）6°，冷启动用罗盘后留一法 6.4 → 3.1 m；办公室 11～21°（各会话估的朝向差 37°），
-    /// 用罗盘时冷启动有的会话变差（2.5 → 3.4 m），整体不变，所以不给。只在这两个场地上量过，是经验值
+    /// Median deviation (°) accepted for sessions estimated with the inertial compass (`estimateDeclination`). Orientation is given only for venues where the compass is steady:
+    /// Store A (2026-11-25) 6°, leave-one-out cold start with the compass 6.4 → 3.1 m; office 11–21° (orientations estimated per session differ by 37°),
+    /// and with the compass some office cold starts got worse (2.5 → 3.4 m) with no overall change, so none is given. Measured only at these two venues; an empirical value
     public static let roomMaxDevDeg = 10.0
 
-    /// 多个会话：中位偏差 ≤ maxDevDeg 的会话里，取和其余会话最一致的那一组的圆周均值
+    /// Several sessions: among sessions with median deviation ≤ maxDevDeg, the circular mean of the group most consistent with the rest
     public static func combine(_ xs: [(deg: Double, devDeg: Double, n: Int)], maxDevDeg: Double = 12, agreeDeg: Double = 20) -> Double? {
         let good = xs.filter { $0.devDeg <= maxDevDeg }
         guard !good.isEmpty else { return nil }
-        // 找支持者最多的一个，再对它的支持者求均值
+        // Find the one with the most supporters, then average over its supporters
         let best = good.max { a, b in
             good.filter { angDiff($0.deg, a.deg) <= agreeDeg }.reduce(0) { $0 + $1.n } < good.filter { angDiff($0.deg, b.deg) <= agreeDeg }.reduce(0) { $0 + $1.n }
         }!

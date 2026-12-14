@@ -1,18 +1,18 @@
 import Foundation
 
-/// 只用标签（全场标签位置表，不用采集）定位：每片听到的标签给一个「人在它多少米以内」的圆（BLEAssist.rangeCm），
-/// 找同时落在最多圆里的地方。采集时当「底」：自动定起点、发现轨迹走偏（地磁 / ARKit 做高精度，标签做低精度兜底）。
+/// Positioning from tags only (venue-wide tag location table, no survey): each heard tag gives a circle "the person is within this many metres of it" (BLEAssist.rangeCm),
+/// and we look for the place inside the most circles. Used as a floor during surveys: auto start point, detecting drift (magnetics / ARKit give precision, tags a coarse fallback).
 public enum TagRangeFix {
     public typealias Tag = (position: Point2, rangeCm: Double)
 
-    /// 最近几秒每片标签的平均信号 → 最强的 k 片（表里有位置的）
+    /// Mean signal of each tag over the last few seconds → the strongest k tags (those with a known location)
     public static func tags(_ obs: [String: Double], map: BLEFingerprintMap, k: Int = 6, minRssi: Double = -88) -> [Tag] {
         BLEFingerprintMap.strongest(obs, k: k, minRssi: minRssi).compactMap { o in
             map.tags[o.0].map { (Point2($0.x, $0.y), BLEAssist.rangeCm(o.1)) }
         }
     }
 
-    /// p 落在几成圆里
+    /// Fraction of circles p falls inside
     public static func agreement(_ tags: [Tag], at p: Point2) -> Double {
         tags.isEmpty ? 0 : Double(tags.filter { p.distance(to: $0.position) <= $0.rangeCm }.count) / Double(tags.count)
     }
@@ -24,8 +24,8 @@ public enum TagRangeFix {
         }
     }
 
-    /// 位置估计：在最强（范围最小）那片标签的圆里按 50 cm 网格找罚分最小的点，取最优附近一圈点的中心；
-    /// spread = 这些点离中心的均方根（cm）。可走区域给了就只在能走的地方找。
+    /// Position estimate: search a 50 cm grid inside the circle of the strongest (smallest range) tag for the lowest penalty, and take the centre of the points around the best one;
+    /// spread = RMS distance of those points from the centre (cm). With a walkable area, only walkable places are searched.
     public static func fix(_ tags: [Tag], walkable: WalkableMap? = nil) -> (position: Point2, spreadCm: Double)? {
         guard tags.count >= 3, let s = tags.min(by: { $0.rangeCm < $1.rangeCm }) else { return nil }
         var pts: [(Point2, Double)] = []
@@ -44,7 +44,7 @@ public enum TagRangeFix {
         return (c, max(rms, 100))
     }
 
-    /// 离 p 最近、落在至少 frac 成圆里的点（找不到返回 nil）
+    /// Point closest to p that lies inside at least frac of the circles (nil if none)
     public static func nearestConsistent(_ tags: [Tag], to p: Point2, frac: Double = 0.6, searchCm: Double = 2500,
                                          walkable: WalkableMap? = nil) -> Point2? {
         guard !tags.isEmpty else { return nil }
@@ -61,9 +61,9 @@ public enum TagRangeFix {
         return best?.0
     }
 
-    /// 罗盘真北方位 + 地图朝向（地图上方的方位）→ 地图上的朝向（弧度，0 = 地图 +y 向下，和 atan2(dx, dy) 一致）
+    /// Compass true bearing + map orientation (bearing of map up) → heading on the map (radians, 0 = map +y downwards, consistent with atan2(dx, dy))
     public static func mapHeading(compassDeg: Double, mapUpBearingDeg: Double) -> Double {
-        let a = (compassDeg - mapUpBearingDeg) * .pi / 180     // 从地图上方顺时针
+        let a = (compassDeg - mapUpBearingDeg) * .pi / 180     // clockwise from map up
         var h = Double.pi - a
         while h > .pi { h -= 2 * .pi }
         while h < -.pi { h += 2 * .pi }

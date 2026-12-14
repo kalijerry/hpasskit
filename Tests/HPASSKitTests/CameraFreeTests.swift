@@ -1,7 +1,7 @@
 import XCTest
 @testable import HPASSKit
 
-/// 终端用户「不用摄像头」相关的小策略：视觉观测门控、硬铁偏置球面拟合。
+/// Small policies for end users "without the camera": visual observation gating, hard-iron bias sphere fit.
 final class CameraFreeTests: XCTestCase {
 
     // MARK: VisualFixPolicy
@@ -9,7 +9,7 @@ final class CameraFreeTests: XCTestCase {
     func testVisualFixOffByDefaultSetting() {
         for p in [HoldPosture.upright, .reading, .flat, .swinging, .other, .unknown] {
             XCTAssertFalse(VisualFixPolicy.acceptsFix(enhancementEnabled: false, posture: p, arTrackingNormal: true),
-                           "视觉增强关着时任何姿态都不接受视觉观测（\(p)）")
+                           "with visual assist off, no visual observation is accepted in any pose (\(p))")
             XCTAssertFalse(VisualFixPolicy.wantsARSession(enhancementEnabled: false, posture: p))
         }
     }
@@ -18,19 +18,19 @@ final class CameraFreeTests: XCTestCase {
         XCTAssertTrue(VisualFixPolicy.acceptsFix(enhancementEnabled: true, posture: .upright, arTrackingNormal: true))
         XCTAssertTrue(VisualFixPolicy.acceptsFix(enhancementEnabled: true, posture: .reading, arTrackingNormal: true))
         XCTAssertFalse(VisualFixPolicy.acceptsFix(enhancementEnabled: true, posture: .upright, arTrackingNormal: false),
-                       "ARKit 跟踪不正常时不接受")
+                       "not accepted when ARKit tracking is abnormal")
         for p in [HoldPosture.flat, .swinging, .other, .unknown] {
             XCTAssertFalse(VisualFixPolicy.acceptsFix(enhancementEnabled: true, posture: p, arTrackingNormal: true),
-                           "口袋 / 摆臂 / 平放等姿态不接受（\(p)）")
+                           "pocket / swinging arm / lying flat poses are not accepted (\(p))")
             XCTAssertFalse(VisualFixPolicy.wantsARSession(enhancementEnabled: true, posture: p),
-                           "这些姿态下摄像头应关掉（\(p)）")
+                           "the camera should be off in these poses (\(p))")
         }
         XCTAssertEqual(VisualFixPolicy.sigmaCm, 50, accuracy: 1e-9)
     }
 
     // MARK: HardIronFit
 
-    /// 均匀分布在球面上的点（加噪声）应拟合回球心和半径
+    /// Points spread evenly on a sphere (with noise) should fit back to the centre and radius
     func testSphereFitRecoversBias() throws {
         let c = (12.0, -30.0, 45.0), r = 48.0
         var pts: [(Double, Double, Double)] = []
@@ -51,7 +51,7 @@ final class CameraFreeTests: XCTestCase {
     }
 
     func testSphereFitRejectsDegenerate() {
-        // 全部同一个点：方程奇异
+        // All the same point: the system is singular
         let pts = [(Double, Double, Double)](repeating: (10, 20, 30), count: 50)
         XCTAssertNil(HardIronFit.sphere(pts))
         XCTAssertNil(HardIronFit.sphere([(1, 2, 3)]))

@@ -1,22 +1,22 @@
 import Foundation
 
-/// 室内路径规划器。
+/// Indoor route planner.
 ///
-/// 流程：
-/// 1. **建图**：通道中心线 → 端点 + 交点切分 → 无向加权图（RouteGraph.build）。
-/// 2. **目标吸附**：商品点按货架朝向法线投影到“货架正对的那条通道”（snapToAisle）。
-/// 3. **多目标排序**：图上最近邻（贪心 TSP 启发式）+ 2-opt 改进。
-/// 4. **分段搜索**：逐段 A*（欧氏启发式 + 转弯惩罚）后拼接。
-/// 5. **化简**：删除近似共线的中间折点（目标点永不删除）。
+/// Pipeline:
+/// 1. **Graph**: aisle centre lines → split at end points + intersections → undirected weighted graph (RouteGraph.build).
+/// 2. **Target snapping**: product points are projected along the shelf's facing normal onto "the aisle the shelf faces" (snapToAisle).
+/// 3. **Multi-target ordering**: nearest neighbour on the graph (greedy TSP heuristic) + 2-opt improvement.
+/// 4. **Piecewise search**: A* per leg (Euclidean heuristic + turn penalty), then concatenated.
+/// 5. **Simplification**: remove nearly collinear intermediate vertices (targets are never removed).
 ///
-/// 坐标约定见 RouteGeometry.swift 顶部：屏幕坐标系，+x 右、+y 下，单位 cm，正角度 = 右转。
+/// Coordinate conventions at the top of RouteGeometry.swift: screen coordinates, +x right, +y down, in cm, positive angle = right turn.
 public final class RoutePlanner {
 
     public let config: RoutePlannerConfig
     private let shelves: [ShelfRect]
     private let crosses: [CrossSegment]
     private let baseGraph: RouteGraph
-    /// 栅格 A* 兜底（通道图缺失 / 目标在图上不可达时用）；nil = 不兜底
+    /// Grid A* fallback (when the aisle graph is missing / a target is unreachable on it); nil = no fallback
     private let grid: GridRouter?
 
     public convenience init(map: StoreMap, walkable: WalkableMap? = nil, config: RoutePlannerConfig = .init()) {
@@ -39,32 +39,32 @@ public final class RoutePlanner {
                                           tolerance: config.junctionToleranceCm)
     }
 
-    /// 仅供测试 / 调试：基础图的节点与无向边数量。
+    /// For tests / debugging only: node and undirected edge counts of the base graph.
     var graphNodeCount: Int { baseGraph.nodes.count }
     var graphEdgeCount: Int { baseGraph.edgeCount }
 
     private var mergeTolerance: Double { max(config.junctionToleranceCm, 1.0) }
-    /// 判定“点在货架上”时的外扩量：标签坐标常落在货架外沿
+    /// Outward margin when deciding "point on a shelf": label coordinates often fall on the shelf's outer edge
     private var shelfMargin: Double { max(config.junctionToleranceCm, 1.0) }
 
-    // MARK: - 货架几何
+    // MARK: - Shelf geometry
 
-    /// 货架四角，多边形顺序。
+    /// Four shelf corners in polygon order.
     public func shelfVertices(_ s: ShelfRect) -> [Point2] {
         RouteGeometry.rectCorners(center: Point2(s.x, s.y),
                                   width: s.width, height: s.height,
                                   rotationDeg: s.rotation)
     }
 
-    /// 把一个（可能落在货架上的）点吸附到可行走通道。
+    /// Snaps a point (possibly on a shelf) to a walkable aisle.
     ///
-    /// - 若点落在某个货架内（含外扩 margin）：沿货架**朝向法线**双向各打一条射线
-    ///   （长边面向通道，所以法线 = 短轴方向）。只有命中通道的一侧才是正确的一侧；
-    ///   两侧都命中时取更近的一侧。随后把点垂直投影到命中的那条通道上。
-    /// - 否则（或两侧都没命中）：退化为“垂距最近的通道”。
+    /// - If the point lies inside a shelf (including the margin): cast a ray both ways along the shelf's **facing normal**
+    ///   (the long side faces the aisle, so normal = short axis). Only a side that hits an aisle is the correct side;
+    ///   if both hit, take the closer one. Then project the point perpendicularly onto the aisle that was hit.
+    /// - Otherwise (or if neither side hits): fall back to "the aisle with the smallest perpendicular distance".
     ///
-    /// 这样做的意义：最近的通道完全可能在货架**另一侧**，直接取最近通道会让顾客
-    /// 站在货架背面。rotation 为 0/90/180/270 和任意角度都走同一套代码。
+    /// Why: the nearest aisle may well be on the **other side** of the shelf, and taking it directly would put the customer
+    /// behind the shelf. Rotations of 0/90/180/270 and arbitrary angles all use the same code.
     public func snapToAisle(_ p: Point2) -> Point2 {
         guard p.x.isFinite, p.y.isFinite else { return p }
         guard !crosses.isEmpty else { return p }
@@ -75,9 +75,9 @@ public final class RoutePlanner {
         return nearestAislePoint(p) ?? p
     }
 
-    /// a → b 的直线是否不穿货架、不穿墙（到达判定用：人在货架背面 / 隔壁房间时，离目标直线很近但隔着东西）。
-    /// 逐个判断线段与货架的交集（货架略往里收 2 cm，贴着货架边站不算穿过）；
-    /// 有可走栅格时，两端都在可走格上才检查一路可走，带房间图时不经门换房间算穿墙。
+    /// Whether the straight line a → b avoids shelves and walls (for arrival: behind a shelf / in the next room the target is close in a straight line but something is in between).
+    /// Tests the segment against each shelf (shelves shrunk inwards by 2 cm, so standing against a shelf edge does not count as crossing);
+    /// with a walkable grid, when both ends are on walkable cells the whole line must be walkable, and with a room graph changing rooms without a door counts as crossing a wall.
     public func isLineClear(from a: Point2, to b: Point2) -> Bool {
         guard a.x.isFinite, a.y.isFinite, b.x.isFinite, b.y.isFinite else { return false }
         for shelf in shelves where RouteGeometry.segment(a, b, intersects: shelf, insetCm: 2) {
@@ -90,7 +90,7 @@ public final class RoutePlanner {
         return true
     }
 
-    /// 包含该点的货架；多个重叠时取面积较小者（更“贴身”的那个），完全相同则取先出现的。
+    /// The shelf containing the point; with overlaps take the smaller area (the "tighter" one), and the first one when identical.
     private func containingShelf(_ p: Point2) -> ShelfRect? {
         var best: ShelfRect? = nil
         var bestArea = Double.greatestFiniteMagnitude
@@ -108,11 +108,11 @@ public final class RoutePlanner {
         return best
     }
 
-    /// 沿货架朝向法线投影。两侧都不命中通道时返回 nil。
+    /// Projection along the shelf's facing normal. nil when neither side hits an aisle.
     private func projectAlongFacingNormal(_ p: Point2, shelf s: ShelfRect) -> Point2? {
         let axes = RouteGeometry.rectAxes(rotationDeg: s.rotation)
-        // 长边朝向通道 ⇒ 朝向法线 = 短轴方向。
-        // width 沿 u、height 沿 v：width ≥ height 时长边沿 u，其法线为 ±v；反之为 ±u。
+        // Long side faces the aisle ⇒ facing normal = short axis.
+        // width along u, height along v: with width ≥ height the long side runs along u and its normal is ±v; otherwise ±u.
         let normal = s.width >= s.height ? axes.v : axes.u
 
         var bestT = Double.greatestFiniteMagnitude
@@ -138,7 +138,7 @@ public final class RoutePlanner {
         return bestPoint
     }
 
-    /// 垂距最近的通道点。
+    /// Aisle point with the smallest perpendicular distance.
     private func nearestAislePoint(_ p: Point2) -> Point2? {
         var bestD = Double.greatestFiniteMagnitude
         var best: Point2? = nil
@@ -152,22 +152,22 @@ public final class RoutePlanner {
         return best
     }
 
-    // MARK: - 规划
+    // MARK: - Planning
 
-    /// 规划一条从 start 出发、依次经过所有目标的路线。
+    /// Plans a route from start visiting all targets in order.
     ///
-    /// 目标会先去重（按 junctionTolerance 量化）并截断到 maxTargets；
-    /// 不可达的目标进入 Route.unreachableTargets，其余目标继续规划。
-    /// 没有任何通道时返回 nil；没有有效目标时返回只含起点的单点路线。
+    /// Targets are first deduplicated (quantized by junctionTolerance) and truncated to maxTargets;
+    /// unreachable targets go into Route.unreachableTargets and planning continues with the rest.
+    /// Returns nil without any aisles; returns a one-point route containing only the start without valid targets.
     public func plan(from start: Point2, targets: [Point2]) -> Route? {
         let r = planOnGraph(from: start, targets: targets)
-        // 兜底：只有一个目标，通道图给不出路线（没有通道 / 起终点不连通）时走栅格
+        // Fallback: with a single target and no route from the aisle graph (no aisles / start and end disconnected), use the grid
         guard grid != nil, targets.count == 1 else { return r }
         if let r, !r.targetPoints.isEmpty { return r }
         return planOnGrid(from: start, to: targets[0]) ?? r
     }
 
-    /// 栅格 A* 路线（兜底）。起终点不在可走格上时先吸附。
+    /// Grid A* route (fallback). Start and end are snapped first when not on walkable cells.
     func planOnGrid(from start: Point2, to target: Point2) -> Route? {
         guard let grid, let pts = grid.path(from: start, to: target), !pts.isEmpty else { return nil }
         var raw: [(point: Point2, isTarget: Bool)] = pts.map { (point: $0, isTarget: false) }
@@ -179,7 +179,7 @@ public final class RoutePlanner {
         guard start.x.isFinite, start.y.isFinite else { return nil }
         guard !crosses.isEmpty else { return nil }
 
-        // 1) 目标去重 + 数量上限
+        // 1) Deduplicate targets + cap the count
         let cap = max(config.maxTargets, 0)
         var seen = Set<RouteCellKey>()
         var wanted: [Point2] = []
@@ -201,7 +201,7 @@ public final class RoutePlanner {
             return makeRoute(from: [(point: graph.nodes[startNode], isTarget: false)])
         }
 
-        // 2) 目标吸附并插入图
+        // 2) Snap targets and insert them into the graph
         var unreachable: [Point2] = []
         var targetNodes: [Int] = []
         var originalOf: [Int: Point2] = [:]
@@ -212,7 +212,7 @@ public final class RoutePlanner {
                 unreachable.append(t)
                 continue
             }
-            if usedNodes.contains(n) { continue }      // 多个目标吸附到同一个通道点
+            if usedNodes.contains(n) { continue }      // several targets snapped to the same aisle point
             usedNodes.insert(n)
             targetNodes.append(n)
             originalOf[n] = t
@@ -223,7 +223,7 @@ public final class RoutePlanner {
             return r
         }
 
-        // 3) 两两最短距离（每个关键点一次 Dijkstra）；顺便判可达性
+        // 3) Pairwise shortest distances (one Dijkstra per key point); reachability comes for free
         let keyNodes = [startNode] + targetNodes
         let count = keyNodes.count
         var dist = [[Double]](repeating: [Double](repeating: .infinity, count: count), count: count)
@@ -243,7 +243,7 @@ public final class RoutePlanner {
             }
         }
 
-        // 4) 最近邻排序（贪心 TSP 启发式：每次去“当前点图上最近的未访问目标”）
+        // 4) Nearest-neighbour ordering (greedy TSP heuristic: always go to "the unvisited target nearest the current point on the graph")
         var order: [Int] = []
         var remaining = candidates
         var cur = 0
@@ -251,7 +251,7 @@ public final class RoutePlanner {
             var bestK = -1
             var bestD = Double.infinity
             for (k, j) in remaining.enumerated() where dist[cur][j].isFinite {
-                if dist[cur][j] < bestD - 1e-9 {   // 严格小于 ⇒ 并列取下标更小者，结果确定
+                if dist[cur][j] < bestD - 1e-9 {   // strictly less ⇒ ties go to the lower index, deterministic
                     bestD = dist[cur][j]
                     bestK = k
                 }
@@ -265,12 +265,12 @@ public final class RoutePlanner {
             if let p = originalOf[keyNodes[j]] { unreachable.append(p) }
         }
 
-        // 5) 2-opt 改进（开放路径，起点固定；距离矩阵对称，反转区间合法）
+        // 5) 2-opt improvement (open path, fixed start; the distance matrix is symmetric, so reversing a range is valid)
         var seq: [Int] = [0] + order
         if seq.count >= 4 {
             var pass = 0
             var improved = true
-            while improved && pass < 50 {       // 迭代上限，保证终止
+            while improved && pass < 50 {       // iteration cap guarantees termination
                 improved = false
                 pass += 1
                 var i = 1
@@ -291,7 +291,7 @@ public final class RoutePlanner {
             }
         }
 
-        // 6) 逐段 A* 并拼接
+        // 6) A* per leg, concatenated
         var pathPoints: [(point: Point2, isTarget: Bool)] = [(point: graph.nodes[startNode], isTarget: false)]
         var current = keyNodes[seq[0]]
         if seq.count > 1 {
@@ -321,51 +321,51 @@ public final class RoutePlanner {
         return route
     }
 
-    /// 带稳定性（迟滞）的更新。
+    /// Update with stability (hysteresis).
     ///
-    /// 策略，按顺序判断：
-    /// 1. `lastRoute` 为 nil 或点数 < 2 → 直接重规划。**目标集合变化时调用方应传 nil。**
-    /// 2. 保护性检查：旧路线上仍存在的目标若已不在新目标集合里 → 重规划。
-    /// 3. 把位置投影到旧路线；横向偏离 > offRouteDistanceCm（脱线）→ 重规划。
-    /// 4. 否则**裁剪**旧路线：丢掉已走过的部分，新路线起点 = 投影垂足。
-    /// 5. 仅当“以剩余目标重新规划的结果”比旧方案（横向偏离 + 裁剪后长度）短
-    ///    replanLengthDeltaCm 以上时才替换。
+    /// Strategy, checked in order:
+    /// 1. `lastRoute` is nil or has < 2 points → replan. **Callers should pass nil when the target set changes.**
+    /// 2. Safety check: a target still on the old route that is no longer in the new target set → replan.
+    /// 3. Project the position onto the old route; lateral offset > offRouteDistanceCm (off route) → replan.
+    /// 4. Otherwise **trim** the old route: drop the part already walked; the new route starts at the projection.
+    /// 5. Replace only when "replanning with the remaining targets" is shorter than the old plan (lateral offset + trimmed length)
+    ///    by more than replanLengthDeltaCm.
     ///
-    /// 这样每秒调用也不会抖动：正常前进时只会不断裁剪同一条折线。
-    /// 沿路线小幅后退时投影会截断到路线起点，仍然沿用旧路线；
-    /// 后退幅度大到超过 offRouteDistanceCm 时按第 3 步当作脱线重规划。
+    /// So calling it every second does not flicker: normal progress just keeps trimming the same polyline.
+    /// Stepping back a little along the route clamps the projection to the route start and keeps the old route;
+    /// stepping back further than offRouteDistanceCm is treated as off route by step 3 and replanned.
     public func update(location: Point2, targets: [Point2], lastRoute: Route?) -> Route? {
         guard location.x.isFinite, location.y.isFinite else { return lastRoute }
         guard let last = lastRoute, last.nodes.count >= 2 else {
             return plan(from: location, targets: targets)
         }
 
-        // 2) 目标集合是否仍然覆盖旧路线上的目标
+        // 2) Does the target set still cover the targets on the old route
         let snappedTargets = targets.map { snapToAisle($0) }
         let tol = mergeTolerance
         for n in last.nodes where n.isTarget {
             let stillWanted = snappedTargets.contains { $0.distance(to: n.point) <= tol }
-                // 栅格兜底的路线终点是吸附到可走格的，不是吸附到通道的
+                // The end of a grid fallback route is snapped to a walkable cell, not to an aisle
                 || (grid != nil && targets.contains { $0.distance(to: n.point) <= (grid?.snapRadiusCm ?? 0) })
             if !stillWanted {
                 return plan(from: location, targets: targets) ?? last
             }
         }
 
-        // 3) 脱线
+        // 3) Off route
         let pr = RouteGeometry.project(location, onRoute: last)
         if pr.distance > config.offRouteDistanceCm {
             return plan(from: location, targets: targets) ?? last
         }
 
-        // 4) 裁剪
+        // 4) Trim
         let trimmed = trim(last, at: pr)
         guard trimmed.nodes.count >= 2 else {
             return plan(from: location, targets: targets) ?? trimmed
         }
 
-        // 5) 只在明显更优时替换。
-        //    比较时把“先走回路线”的横向距离算进旧方案，两者才可比。
+        // 5) Replace only when clearly better.
+        //    The lateral distance to "walk back to the route" is added to the old plan so the two are comparable.
         let trimmedCost = pr.distance + trimmed.length
         let remainingTargets = trimmed.nodes.filter { $0.isTarget }.map { $0.point }
         if !remainingTargets.isEmpty,
@@ -381,7 +381,7 @@ public final class RoutePlanner {
         return trimmed
     }
 
-    /// 裁掉投影点之前的已走路段。
+    /// Trims the walked part before the projection.
     private func trim(_ route: Route, at pr: RouteProjection) -> Route {
         guard route.nodes.count >= 2 else { return route }
         var pts: [(point: Point2, isTarget: Bool)] = [(point: pr.point, isTarget: false)]
@@ -394,13 +394,13 @@ public final class RoutePlanner {
         return r
     }
 
-    // MARK: - 导航播报
+    // MARK: - Navigation guidance
 
-    /// 由当前位置生成播报信息。
+    /// Generates guidance from the current position.
     ///
-    /// 位置投影到折线（最近线段，距离并列取下标更小的），由此得到里程、横向偏离、
-    /// 剩余距离、到下一转弯 / 下一目标的距离；转弯在 hintWindowCm 以内才播报，
-    /// 否则 direction = .straight。
+    /// The position is projected onto the polyline (nearest segment, ties to the lower index), giving distance along the route, lateral offset,
+    /// remaining distance, and distance to the next turn / target; a turn is announced only within hintWindowCm,
+    /// otherwise direction = .straight.
     public func hint(for location: Point2, on route: Route) -> NavHint {
         guard route.nodes.count >= 2 else {
             let d = route.nodes.first.map { location.distance(to: $0.point) } ?? 0
@@ -445,14 +445,14 @@ public final class RoutePlanner {
                        isOffRoute: pr.distance > config.offRouteDistanceCm)
     }
 
-    // MARK: - 组装 / 化简
+    // MARK: - Assembly / simplification
 
-    /// 由点序列生成 Route：去重 → 共线化简 → 累计里程 → 转弯表。
+    /// Builds a Route from a point sequence: dedupe → collinear simplification → cumulative distance → turn table.
     ///
-    /// 共线化简是 Douglas–Peucker 的退化形式（逐点判断对前后连线的垂距），
-    /// 容差 collinearToleranceCm，**目标点和首尾点永不删除**。
+    /// Collinear simplification is a degenerate Douglas–Peucker (each point checked against the line through its neighbours),
+    /// tolerance collinearToleranceCm; **targets and the first and last points are never removed**.
     func makeRoute(from raw: [(point: Point2, isTarget: Bool)]) -> Route {
-        // 相邻重复点合并（目标标记取并）
+        // Merge adjacent duplicate points (target flags OR-ed)
         var pts: [(point: Point2, isTarget: Bool)] = []
         for p in raw {
             guard p.point.x.isFinite, p.point.y.isFinite else { continue }
@@ -508,7 +508,7 @@ public final class RoutePlanner {
         return Route(nodes: nodes, length: acc, turns: turns, unreachableTargets: [])
     }
 
-    /// 转角 → 转向。屏幕坐标下正角度 = 右转。
+    /// Turn angle → direction. Positive angle = right turn in screen coordinates.
     private func classify(_ angleDeg: Double) -> TurnDirection {
         let a = abs(angleDeg)
         if a > config.uturnThresholdDeg { return .uturn }
@@ -516,9 +516,9 @@ public final class RoutePlanner {
         return angleDeg > 0 ? .right : .left
     }
 
-    // MARK: - 杂项
+    // MARK: - Misc
 
-    /// 坐标量化成整数键：Double 不能当作可靠的相等哈希键，所以按 step 量化后再比较。
+    /// Quantizes coordinates to integer keys: Double cannot be a reliable equality hash key, so quantize by step before comparing.
     private static func quantKey(_ p: Point2, step: Double) -> RouteCellKey {
         let s = step.isFinite && step > 1e-6 ? step : 1e-6
         func q(_ v: Double) -> Int64 {

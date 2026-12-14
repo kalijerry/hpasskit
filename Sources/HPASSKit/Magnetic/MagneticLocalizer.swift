@@ -1,13 +1,13 @@
 import Foundation
 
-// 地磁定位：粒子滤波。
+// Magnetic positioning: particle filter.
 //
-// 运动模型：惯导（FusionEngine 的位移增量，cm）。每个粒子带一个航向偏差和一个步长比例，
-//          用来吸收惯导的航向漂移和步长误差。
-// 观测模型：粒子位置处地图里的 (|B|, Bz, Bh) 与实测特征比较，重尾似然（Student-t，ν = 4），
-//          只在累计走过一段距离之后才更新一次，避免站着不动时权重被越压越窄。
-// 通道约束：（可选）粒子必须在通道里走，不能穿货架；单一走向的通道里，行走方向应沿通道轴线。
-// 冷启动：  没有起点时在可走区域均匀撒粒子，收敛后缩到较少的粒子数。
+// Motion model: inertial navigation (displacement increments from FusionEngine, cm). Each particle carries a heading offset and a step scale
+//          to absorb inertial heading drift and step length error.
+// Observation model: compare (|B|, Bz, Bh) from the map at the particle position with measured features, heavy-tailed likelihood (Student-t, ν = 4),
+//          updated only after a certain distance has accumulated, so weights do not narrow further and further while standing still.
+// Aisle constraint: (optional) particles must walk in aisles and cannot pass through shelves; in single-direction aisles, walking should follow the aisle axis.
+// Cold start: without a start, particles are spread uniformly over the walkable area and shrink to fewer particles after convergence.
 
 public struct MagneticConfig {
     enum CorrelatedLikelihoodPolicy {
@@ -28,13 +28,13 @@ public struct MagneticConfig {
         set { correlatedLikelihoodPolicy = .fixed(newValue) }
     }
 
-    /// 按场景调地磁权重（见 MagneticLocalizer.magneticWeight）：磁场图稀、走得还短、磁场平、和标签对不上时，
-    /// 地磁似然打折，交给标签 / 通道 / 运动去定，免得地磁把位置带偏（公开数据集上「只用地磁比纯推算还差」）
+    /// Adjusts magnetic weight by situation (see MagneticLocalizer.magneticWeight): when the field map is sparse, the walk still short, the field flat, or it disagrees with tags,
+    /// the magnetic likelihood is discounted and tags / aisles / motion decide, so magnetics do not lead the position astray (on public datasets "magnetics alone was worse than pure dead reckoning")
     public var adaptiveMagWeight = false
     public var magWeightFloor = 0.15
-    /// 已知起点或收敛之后用的粒子数。
+    /// Particle count with a known start or after convergence.
     public var particleCount = 1500
-    /// 冷启动（没有起点）时用的粒子数，收敛后自动缩到 `particleCount`。
+    /// Particle count for cold start (no start); automatically shrinks to `particleCount` after convergence.
     public var coldStartParticleCount = 6000
     /// Experimental independent sequence validation for an unconstrained global search.
     public var coldSequenceValidation = false
@@ -46,116 +46,116 @@ public struct MagneticConfig {
     public var coldSequenceGlobalResetControl = false
     /// Use bounded retrieval on maps exceeding the exhaustive handoff budget.
     public var coldSequenceLargeMapRetrieval = false
-    /// 收敛判据：簇内不确定度小于该值（cm）、置信度大于 `convergedConfidence`，连续 3 次更新。
+    /// Convergence criterion: in-cluster uncertainty below this (cm) and confidence above `convergedConfidence`, for 3 consecutive updates.
     public var convergedUncertaintyCm: Double = 200
     public var convergedConfidence: Double = 0.6
-    /// 丢失判据：已经收敛之后，置信度低于 `lostConfidence`、或不确定度超过 `lostUncertaintyCm`，
-    /// 连续 `lostUpdates` 次更新，就认为丢了（`converged` 变回 false），要重新收敛才恢复。
+    /// Loss criterion: after convergence, confidence below `lostConfidence` or uncertainty above `lostUncertaintyCm`
+    /// for `lostUpdates` consecutive updates means lost (`converged` back to false); it recovers only after converging again.
     public var lostConfidence: Double = 0.2
-    /// 用过外部位置先验（蓝牙粗定位 / 标签范围 / 区域观测，见 `MagneticLocalizer.externalPriorApplied`）之后的丢失置信度门限。
-    /// nil = 同 `lostConfidence`。跟踪档用：只有地磁时门限放宽（不然位置没错也频繁判丢），有蓝牙时判丢之后蓝牙能很快把它拉回来，
-    /// 门限放宽只会让锁错的位置多显示一会儿，所以照旧 0.2（见 `TrackingProfile.lostConfidenceWithExternalPrior`）。
+    /// Loss confidence threshold after an external position prior was used (Bluetooth coarse position / tag ranges / region observation, see `MagneticLocalizer.externalPriorApplied`).
+    /// nil = same as `lostConfidence`. For the tracking profile: with magnetics alone the threshold is relaxed (otherwise it declares loss often even when the position is fine); with Bluetooth, loss is pulled back quickly,
+    /// and a relaxed threshold would only keep wrong locks on screen longer, so it stays 0.2 (see `TrackingProfile.lostConfidenceWithExternalPrior`).
     public var lostConfidenceWithExternalPrior: Double?
     public var lostUncertaintyCm: Double = 600
     public var lostUpdates: Int = 4
-    /// 不知道朝向（冷启动，或只知道位置不知道朝向）时，每个粒子的航向偏差在整圆上均匀取值，
-    /// 靠通道走向和磁场匹配把它挑出来；不依赖罗盘或「地图朝向」。
+    /// When heading is unknown (cold start, or position known without heading), each particle's heading offset is uniform over the full circle,
+    /// picked out by aisle directions and field matching; no reliance on the compass or the "map orientation".
     public var uniformHeadingWhenUnknown = true
-    /// 重采样时注入的随机粒子：航向未知时航向偏差也在整圆上均匀取值（false = 沿用 N(0, `initialHeadingBiasSigmaDeg`)）。
-    /// 默认关，保持原有冷启动行为；由需要的配置档显式打开。
+    /// Random particles injected on resampling: with unknown heading, heading offsets are also uniform over the circle (false = keep N(0, `initialHeadingBiasSigmaDeg`)).
+    /// Off by default, keeping the original cold-start behaviour; enabled explicitly by profiles that need it.
     public var uniformHeadingForInjection = false
 
-    /// 累计位移达到多少 cm 才做一次观测更新。
+    /// Observation update every this many cm of accumulated displacement.
     public var updateDistanceCm: Double = 50
-    /// 每走 1 cm 附加的位置噪声比例，外加一个固定底噪（cm）。
+    /// Position noise ratio added per cm walked, plus a fixed floor (cm).
     public var positionNoiseFraction: Double = 0.08
-    /// 收敛之后用的位置噪声比例（nil = 同上）。运动模型很准（视觉里程计）时调小，粒子不会沿通道「滑」到别处。
+    /// Position noise ratio after convergence (nil = same as above). Lower it when the motion model is very accurate (visual odometry) so particles do not "slide" along aisles.
     public var convergedPositionNoiseFraction: Double?
     public var positionNoiseFloorCm: Double = 2
-    /// 冷启动时每个粒子的航向偏差 1σ（度）；以及每走 1 m 的随机游走（度）。
+    /// Heading offset 1σ (degrees) per particle at cold start; and random walk per metre walked (degrees).
     public var initialHeadingBiasSigmaDeg: Double = 12
     public var headingBiasWalkDegPerM: Double = 2
-    /// 步长比例的初始 1σ 与每走 1 m 的随机游走。
+    /// Initial 1σ of step scale and random walk per metre walked.
     public var initialScaleSigma: Double = 0.06
     public var scaleWalkPerM: Double = 0.005
 
-    /// 观测噪声下限（µT），与地图格子的标准差合成。
+    /// Observation noise floor (µT), combined with the map cell std dev.
     public var observationSigmaFloorUT: Double = 1.5
-    /// 只比「起伏」不比「绝对值」：读数和地图各减去最近一段路的平均再比。
-    /// 实测两次采集同一处的磁场起伏很像（相关 0.78），但整体差 10～16 µT（手机磁力计偏置每次估得不一样），
-    /// 按绝对值比就对不上。打开后整体偏移被抵消掉。
+    /// Compare only "undulation", not "absolute values": subtract the mean over the recent stretch from both readings and map before comparing.
+    /// Measured: two surveys of the same place have very similar undulation (correlation 0.78) but differ overall by 10–16 µT (the phone magnetometer bias is estimated differently each time),
+    /// so absolute comparison does not match. Turning this on cancels the overall offset.
     public var offsetInvariant = false
-    /// 混合模式：没定到时按「起伏」找（不怕整体偏移），定到之后估出这次的整体偏移、改回按绝对值比（更准），
-    /// 偏移在定位过程中慢慢跟踪。优先于 offsetInvariant。
+    /// Mixed mode: search by "undulation" before locating (immune to overall offset); after locating, estimate this walk's overall offset and switch back to absolute comparison (more accurate),
+    /// tracking the offset slowly while positioning. Takes precedence over offsetInvariant.
     public var hybridOffset = false
-    /// 定到之后偏移跟踪的速度（每次更新）
+    /// Offset tracking rate after locating (per update)
     public var offsetTrackRate = 0.03
-    /// 稳健偏移估计（混合模式）：定到之后先继续按「起伏」比，攒够这么多次更新的残差（读数 − 认定位置的地图值）
-    /// 再取各分量的中位数当偏移；之后偏移 = 最近 `offsetMedianWindow` 次残差的中位数（慢、且不怕个别离群）。
-    /// 0 = 原有行为（刚定到时用一次读数估偏移，之后按 `offsetTrackRate` 指数跟踪）。
+    /// Robust offset estimation (mixed mode): after locating, keep comparing "undulation" until this many updates of residuals (reading − map value at the accepted position) accumulate,
+    /// then take the per-component median as the offset; afterwards offset = median residual of the last `offsetMedianWindow` updates (slow, and robust to occasional outliers).
+    /// 0 = original behaviour (estimate the offset from one reading right after locating, then track exponentially with `offsetTrackRate`).
     public var offsetWarmupUpdates = 0
     public var offsetMedianWindow = 60
-    /// 「最近一段路」有多长：按观测更新次数算的指数平均（每次约 20 cm，40 次约 8 m）
+    /// Length of the "recent stretch": exponential average counted in observation updates (about 20 cm each; 40 ≈ 8 m)
     public var offsetWindowUpdates: Double = 40
-    /// 起伏模式下绝对值还占多少分量（0 = 完全不看绝对值）；绝对值那一项的标准差加上 offsetSlackUT
+    /// Share of absolute values still used in undulation mode (0 = ignore absolute values); the std dev of the absolute term is increased by offsetSlackUT
     public var absoluteWeight: Double = 0
     public var offsetSlackUT: Double = 12
-    /// 总强度、垂直分量、水平分量的权重（Bh 与前两者相关，权重低一些）。
+    /// Weights of total strength, vertical and horizontal components (Bh correlates with the other two, so lower).
     public var featureWeights: (Double, Double, Double) = (1.0, 1.0, 0.5)
-    /// 对数似然除以这个温度，抵消特征之间的相关性造成的过度自信。
+    /// Log likelihood is divided by this temperature to offset overconfidence from correlation between features.
     public var likelihoodTemperature: Double = 1.5
-    /// 地磁残差的相关长度（cm）：相邻观测更新（每 `updateDistanceCm` 一次）的「读数 − 地图」残差高度相关
-    /// （地图误差、偏移误差都是成片的），走这么远才算一次独立观测。地磁似然再除以 max(1, 相关长度 / updateDistanceCm)。
-    /// 只作用于地磁，不影响横向距离等其他观测。0 = 原有行为（每次更新都当独立的）。
+    /// Correlation length of magnetic residuals (cm): "reading − map" residuals of neighbouring observation updates (every `updateDistanceCm`) are highly correlated
+    /// (map and offset errors come in patches), so only this much walking counts as one independent observation. The magnetic likelihood is divided again by max(1, correlation length / updateDistanceCm).
+    /// Applies only to magnetics, not to other observations such as lateral distance. 0 = original behaviour (every update treated as independent).
     public var magneticCorrelationCm: Double = 0
-    /// 每个粒子自己估整体偏移（Rao-Blackwell）：「读数 − 粒子处地图」= 偏移 b + 白噪声，b 沿路随机游走，
-    /// 每个粒子带一个 b 的估计（三个分量），方差 P 全体共用（只取决于更新节拍）。似然看新息 ν = 残差 − b̂（t4，方差 P + q + R + 格子方差），
-    /// 再用 ν 更新 b̂（卡尔曼增益，|ν| 截到 3σ）。打开后：不用全局偏移（hybridOffset 的预热 / 中位数）、不按相关长度折算、
-    /// 不乘 `convergedMagWeight`（配置档钉死的除外），强度只由温度定。false = 原有行为（地图标定过时见 `particleOffsetFromMap`）。
-    /// 为什么：实测残差（扣会话整体偏移后）沿路高度相关、慢慢漂（相邻 50 cm 相关 0.94～0.96），原来按「每 12 次更新算一次独立观测」
-    /// 整体打折，地图很准时（合成小场地）也只用到百分之一的信息；偏移随机游走把慢漂的部分吸收掉，只用局部的起伏比，
-    /// 不用打那么大的折。
+    /// Per-particle overall offset estimation (Rao-Blackwell): "reading − map at the particle" = offset b + white noise, with b a random walk along the path;
+    /// each particle carries an estimate of b (three components) with variance P shared by all (it depends only on the update cadence). The likelihood uses innovation ν = residual − b̂ (t4, variance P + q + R + cell variance),
+    /// then updates b̂ with ν (Kalman gain, |ν| clipped to 3σ). When on: no global offset (hybridOffset warm-up / median), no correlation-length discount,
+    /// no `convergedMagWeight` multiplier (unless pinned by the profile); strength is set by the temperature alone. false = original behaviour (see `particleOffsetFromMap` for calibrated maps).
+    /// Why: measured residuals (after removing the session's overall offset) are highly correlated along the path and drift slowly (correlation 0.94–0.96 at 50 cm); the old "one independent observation per 12 updates"
+    /// discount used only one percent of the information even with a very accurate map (small synthetic venue); the offset random walk absorbs the slow drift, comparing only local undulation,
+    /// so such a large discount is not needed.
     public var particleOffsetFilter = false
-    /// 计步跟踪时，地图带了跟踪似然标定（`MagneticFieldMap.trackingTemperature` ≤ `TrackingCalibration.maxTemperature`）
-    /// 就自动用「每个粒子自己估偏移」，温度取地图标定的值。只在跟踪档、运动来源是计步、地磁权重没被配置档钉死时；
-    /// 视觉里程计（推算本来就准）、冷启动、没标定的图照旧。
+    /// For PDR tracking, when the map carries a tracking likelihood calibration (`MagneticFieldMap.trackingTemperature` ≤ `TrackingCalibration.maxTemperature`),
+    /// "per-particle offset estimation" is used automatically with the map's calibrated temperature. Only for the tracking profile, step-counting motion, and magnetic weight not pinned by the profile;
+    /// visual odometry (dead reckoning already accurate), cold start and uncalibrated maps stay as before.
     public var particleOffsetFromMap = false
-    /// 偏移随机游走每次更新（`updateDistanceCm`）的方差 q（µT²），按实际走过的距离折算
+    /// Variance q (µT²) of the offset random walk per update (`updateDistanceCm`), scaled by distance actually walked
     public var particleOffsetWalkVarUT2: Double = 16
-    /// 白噪声方差 R（µT²），和格子方差相加
+    /// White noise variance R (µT²), added to the cell variance
     public var particleOffsetWhiteVarUT2: Double = 9
-    /// 对数似然除以的温度（含特征之间的相关；不再乘 `likelihoodTemperature`、不按相关长度折算）。
-    /// 只给 `particleOffsetFilter` 用；`particleOffsetFromMap` 用地图标定的温度
+    /// Temperature the log likelihood is divided by (including correlation between features; no longer multiplied by `likelihoodTemperature` or discounted by correlation length).
+    /// Only for `particleOffsetFilter`; `particleOffsetFromMap` uses the map-calibrated temperature
     public var particleOffsetTemperature: Double = 2.4
-    /// 粒子所在位置没有地图数据时的对数似然惩罚。要比「在对的地方但读数有点对不上」重得多，
-    /// 否则粒子会跑到没采集过的地方去（实测：−4 时估计会跳到一百多米外）。
+    /// Log likelihood penalty when the particle position has no map data. Must be much heavier than "in the right place but readings slightly off",
+    /// otherwise particles run off to unsurveyed places (measured: at −4 the estimate jumped over a hundred metres away).
     public var missingDataPenalty: Double = -20
-    /// 步长比例的上下限。计步在手机竖拿时可能少算三成，所以给足范围。
+    /// Step scale bounds. Step counting may undercount by 30% with the phone held upright, so the range is generous.
     public var scaleRange: ClosedRange<Double> = 0.6...1.7
 
-    /// 通道约束：新位置不在可走区域、或中途穿过货架时的对数惩罚。
+    /// Aisle constraint: log penalty when the new position is outside the walkable area or crosses a shelf midway.
     public var blockedPenalty: Double = -4
-    /// 整步撞墙时贴墙滑（先只走 x，再只走 y，按地图坐标轴），滑得过去就不原地不动。false = 原有行为。
-    /// 产品（跟踪配置档）不打开：只在公开基准上量过（和不滑差不多），斜的货架 / 走廊上按坐标轴滑不合适，自采数据也没量过；
-    /// 评估用 hpass-eval --wall-slide 打开对比。
+    /// When a whole step hits a wall, slide along it (x only, then y only, along map axes) instead of staying put if that gets through. false = original behaviour.
+    /// Not enabled in the product (tracking profile): only measured on public benchmarks (about the same as not sliding), sliding along map axes is wrong for slanted shelves / corridors, and it was never measured on our own data;
+    /// evaluation enables it with hpass-eval --wall-slide for comparison.
     public var wallSlide = false
-    /// 贴墙滑过去的粒子的对数惩罚（比原地不动轻：方向偏了一点，但不是穿墙）。
+    /// Log penalty for particles that slid along a wall (lighter than staying put: the direction is a little off, but it did not cross a wall).
     public var wallSlidePenalty: Double = -1
-    /// 小场地 PDR 跟踪：按真实接触边的切线滑动（不同于按地图轴的 wallSlide 实验）。
+    /// Small-venue PDR tracking: slide along the tangent of the actual contact edge (unlike the map-axis wallSlide experiment).
     public var wallTangentMotion = false
-    /// 小场地 PDR：迎面卡在墙角时，允许一次同侧、有前向净空的局部重锚。
+    /// Small-venue PDR: when stuck head-on in a wall corner, allow one local re-anchor on the same side with forward clearance.
     public var wallCornerRecovery = false
-    /// 发布点被墙挡在 A 房、粒子后验已经整体进了相邻的 B 房（经门 / 无墙分界）时，把发布点挪到 B 房的粒子中心。
+    /// When the published point is held in room A by a wall while the particle posterior has moved as a whole into neighbouring room B (via a door / wall-less boundary), move the published point to room B's particle centre.
     public var roomFollowReanchor = false
-    /// 跟进隔壁房间时，落点只用发布点卡住以来走过的距离（+1.5 m）以内的粒子，不取整个房间的平均；够得着的没有时退回整个房间平均，但不超过 5 m。
+    /// When following into the next room, the landing point uses only particles within the distance walked since the published point got stuck (+1.5 m), not the whole room's mean; without reachable ones, fall back to the whole-room mean, at most 5 m.
     public var roomFollowNearReach = false
-    /// 发布点转弯顶墙（不是擦墙）连续 2 次：沿墙两侧 2.5 m 内找能朝新方向走过去的门洞 / 缺口（可以进隔壁房间），
-    /// 按粒子在墙的哪一侧决定往哪边找，把发布点挪到缺口前。人转弯基本都在门口转，顶墙多半是沿走廊方向差了一两米。
+    /// When the published point hits a wall head-on (not grazing) twice in a row while turning: look within 2.5 m along both sides of the wall for a doorway / gap leading in the new direction (possibly into the next room),
+    /// choose the side by which side of the wall the particles are on, and move the published point in front of the gap. People turn almost always at doorways; hitting the wall usually means being a metre or two off along the corridor.
     public var wallDoorSeek = false
-    /// 跟 `wallDoorSeek` 同一套：迎面顶到家具（桌子、柜子）时也沿家具边找绕过去的口子，往粒子多的一侧挪，
-    /// 不再停在家具前等后验整体搬走（12/8 会议桌）。
+    /// Same as `wallDoorSeek`: when hitting furniture (tables, cabinets) head-on, also look along the furniture edge for a way around and move to the side with more particles,
+    /// instead of stopping in front of the furniture until the posterior moves as a whole (12/8 meeting table).
     public var furnitureDetour = false
-    /// 持续迎面受阻、仅一侧能绕过墙端时，受阻粒子用后续 PDR 距离逐拍走向那条路线。
+    /// When persistently blocked head-on and only one side can get around the wall end, blocked particles walk towards that route with subsequent PDR distance, tick by tick.
     public var wallCornerPassMotion = false
     /// Repeated head-on contact: test nearby pose/heading hypotheses without moving the report.
     public var wallFlankProposals = false
@@ -165,200 +165,200 @@ public struct MagneticConfig {
     public var wallClearancePrior = false
     /// Only score clearance where a blocked raster cell lies on the particle's stride axis.
     public var courseGatedWallClearance = false
-    /// 小场地计步冷启动定到后，整团撞墙时先在当前位置重试运动假设。
+    /// Small-venue PDR cold start: after locating, when the whole cloud hits a wall, first retry the motion hypotheses at the current position.
     var wallStallRecovery = false
-    /// 房间约束（办公室地图，可走区域要用 `WalkableMap(roomsOf:)` / `WalkableMap(units:doors:walls:obstacles:)` 建，带 `rooms`）：
-    /// 粒子一步换了房间却没经过连接两个房间的门洞，就当穿墙：原地不动，扣 `blockedPenalty` 之外再扣 `roomCrossingPenalty`；
-    /// 重采样抖动跨了房间也退回来源粒子。false = 原有行为（墙缝本来就不可走，但 IMDF 地图相邻单元贴着，没有这条就能直接穿过去）。
+    /// Room constraints (office maps; the walkable area must be built with `WalkableMap(roomsOf:)` / `WalkableMap(units:doors:walls:obstacles:)`, carrying `rooms`):
+    /// a particle step that changes rooms without passing through a doorway connecting them counts as crossing a wall: it stays put, with `roomCrossingPenalty` on top of `blockedPenalty`;
+    /// resampling jitter that crosses rooms also reverts to the source particle. false = original behaviour (wall gaps are not walkable anyway, but adjacent IMDF units touch, so without this rule particles pass straight through).
     public var roomConstraints = false
-    /// 不经门换房间的额外对数惩罚（在 `blockedPenalty` 之外）。占位值（待自采 iPhone 双机数据标定）
+    /// Extra log penalty for changing rooms without a door (on top of `blockedPenalty`). Placeholder (to be calibrated on our own two-iPhone data)
     public var roomCrossingPenalty: Double = -4
-    /// 估计结果带房间：`MagneticEstimate.roomId`、`roomMass`、`roomOnly`。false 时这几个字段为 nil / 0 / false
+    /// Estimates carry a room: `MagneticEstimate.roomId`, `roomMass`, `roomOnly`. When false these are nil / 0 / false
     public var reportRoom = false
-    /// 房间置信度（roomMass）低于这个值时只报房间级（`MagneticEstimate.roomOnly`），UI 不画点。占位值（待自采 iPhone 双机数据标定）
+    /// When room confidence (roomMass) is below this, only the room is reported (`MagneticEstimate.roomOnly`) and the UI draws no point. Placeholder (to be calibrated on our own two-iPhone data)
     public var roomPointMassThreshold: Double = 0.7
-    /// 静止冻结（见 `StationaryFreezeDetector`、`MagneticLocalizer.freezeStationary`）：在房间里静止够久就把粒子收拢、
-    /// 冻结期间不推粒子（坐着时的伪步不推）；起身后散布放大。false 时 freezeStationary 什么都不做
+    /// Stationary freeze (see `StationaryFreezeDetector`, `MagneticLocalizer.freezeStationary`): stationary long enough in a room gathers the particles,
+    /// particles are not pushed while frozen (false steps while seated are ignored); the spread is enlarged on getting up. When false, freezeStationary does nothing
     public var stationaryFreeze = false
-    /// 冻结时粒子散布（加权 RMS，cm）收拢到不超过这个值。占位值（待自采 iPhone 双机数据标定）
+    /// When freezing, the particle spread (weighted RMS, cm) is gathered to at most this. Placeholder (to be calibrated on our own two-iPhone data)
     public var stationaryFreezeSpreadCm: Double = 50
-    /// 解冻（起身）时粒子散布放大倍数。占位值（待自采 iPhone 双机数据标定）
+    /// Spread enlargement factor on unfreezing (getting up). Placeholder (to be calibrated on our own two-iPhone data)
     public var stationaryReleaseSpreadFactor: Double = 1.5
-    /// 权重最多的房间占比至少这么多才冻结（不然冻结会把房间之争定死）。占位值（待自采 iPhone 双机数据标定）
+    /// Freeze only when the heaviest room holds at least this share (otherwise freezing would settle a room dispute). Placeholder (to be calibrated on our own two-iPhone data)
     public var stationaryFreezeMinRoomMass: Double = 0.7
-    /// 通道走向先验的标准差（度）。行走方向偏离通道轴线越多，扣分越多。
+    /// Std dev of the aisle direction prior (degrees). The more the walking direction deviates from the aisle axis, the larger the penalty.
     public var corridorHeadingSigmaDeg: Double = 22
-    /// 走向先验的整体强度，0 关闭。
+    /// Overall strength of the direction prior; 0 disables it.
     public var corridorHeadingWeight: Double = 1.0
     /// Use an all-direction prior when PDR has no absolute heading, and softly steer each
     /// particle's bias on straight segments between paired walls. The caller must also
     /// seed its relative PDR and disable its compass (see `FusionEngine.live`).
     public var compassFreeHeading = false
 
-    /// 横向距离（深度相机量到的左右货架距离）观测的权重，0 = 不用。需要设置 `raycaster`。
+    /// Weight of lateral distance observations (left / right shelf distances from the depth camera); 0 = unused. Requires `raycaster`.
     public var lateralWeight: Double = 0
-    /// 横向距离观测的 1σ（cm），再加上距离的 15%。
+    /// 1σ (cm) of lateral distance observations, plus 15% of the distance.
     public var lateralSigmaCm: Double = 35
-    /// 超过这个距离的墙不参与比较（深度相机量程之外）。
+    /// Walls beyond this distance are not compared (outside the depth camera range).
     public var lateralMaxCm: Double = 450
 
-    /// 已收敛后，估计位置想跳到 `jumpGateCm` 以外的另一个簇，要连续 `jumpConfirmUpdates` 次更新都指向那里才切换；
-    /// 期间继续跟着原来的簇走。防止一两次读数异常（比如系统重新校准磁力计）就把位置甩到别处。
+    /// After convergence, an estimate that wants to jump to another cluster beyond `jumpGateCm` must point there for `jumpConfirmUpdates` consecutive updates before switching;
+    /// meanwhile it keeps following the original cluster. Prevents one or two abnormal readings (e.g. the system recalibrating the magnetometer) from throwing the position elsewhere.
     public var jumpGateCm: Double = 300
     public var jumpConfirmUpdates: Int = 6
-    /// 小场地冷启动：连续新鲜磁证据才能首锁；已锁后普通大跳还必须有直达的可走路段。
+    /// Small-venue cold start: first lock needs consecutive fresh magnetic evidence; after locking, ordinary large jumps also need a directly walkable path.
     public var sustainedClusterEvidence = false
-    /// 判断原簇是否失去支持的权重占比；旧换簇策略允许据此立即切换。
+    /// Weight share for judging whether the original cluster lost support; the old cluster-switch strategy may switch immediately on it.
     public var keepClusterMinMass: Double = 0.12
-    /// 已收敛时注入随机粒子的比例（没收敛时用 `randomInjection`）。
+    /// Share of random particles injected after convergence (`randomInjection` before convergence).
     public var randomInjectionConverged: Double = 0.003
 
-    /// 有效粒子数低于 N × 该比例时重采样。
+    /// Resample when the effective particle count falls below N × this ratio.
     public var resampleThreshold: Double = 0.5
-    /// 重采样后的位置抖动（cm），以及注入的随机粒子比例（用于跟丢后重新找回）。
+    /// Position jitter after resampling (cm), and the share of injected random particles (for recovering after losing track).
     public var roughenCm: Double = 6
     public var randomInjection: Double = 0.02
-    /// 估计位置取「最重粒子周围这个半径内」的加权平均，避免多峰时平均到两个峰中间。
+    /// The estimate is the weighted mean "within this radius of the heaviest particle", avoiding averaging between two peaks when multimodal.
     public var clusterRadiusCm: Double = 250
-    /// 置信度的参考尺度：不确定度达到该值时置信度归零（cm）。
+    /// Reference scale for confidence: confidence reaches zero when uncertainty reaches this (cm).
     public var confidenceScaleCm: Double = 400
 
-    // MARK: 跟踪策略（默认全是原有行为；跟踪配置档 `MagneticConfig.tracking` 打开）
+    // MARK: Tracking strategy (all original behaviour by default; enabled by the tracking profile `MagneticConfig.tracking`)
 
-    /// 已收敛后地磁似然乘的权重（adaptiveMagWeight 打开时不用这个）。1 = 原有行为。
+    /// Weight multiplying the magnetic likelihood after convergence (not used when adaptiveMagWeight is on). 1 = original behaviour.
     public var convergedMagWeight: Double = 1
     /// In stable PDR tracking, apply convergedMagWeight to C1 pose scores, not to the
     /// per-particle Bz/Bh bias estimates. Search and carry-mode reacquisition use full evidence.
     public var temperCorrelatedTracking = false
-    /// 已收敛时，地磁似然再乘 g = clamp((有数据粒子的权重占比 − 0.5) / 0.4, 0, 1)：
-    /// 粒子大多落在没采过磁场的格子上时，这一段完全靠推算，不让少数「有数据」的粒子把权重抢走。
+    /// After convergence, the magnetic likelihood is also multiplied by g = clamp((weight share of particles with data − 0.5) / 0.4, 0, 1):
+    /// when most particles sit on cells without surveyed field, this stretch relies entirely on dead reckoning and a few particles "with data" cannot grab all the weight.
     public var coverageGatedMagWeight = false
-    /// 估计点落在没有磁场数据的格子上时置信度归零（于是持续几次就判丢）。跟踪时关掉：没采过的地方本来就该纯推算。
+    /// Confidence is zeroed when the estimate falls on a cell without field data (so a few in a row declare loss). Off while tracking: unsurveyed places should be pure dead reckoning.
     public var zeroConfidenceOffMap = true
-    /// 已有可信起点的跟踪：进入基本未采磁的显式房间时按惯导和几何续航，之后只在附近重新锚定。
+    /// Tracking with a trustworthy start: entering an explicit room with basically no surveyed field coasts on inertial navigation and geometry, then re-anchors only nearby.
     public var inertialCoast = false
-    /// 原来的簇权重占比低于 `keepClusterMinMass` 时立刻切换——只在新簇离得近（≤ 2 × `jumpGateCm`）时这样做；
-    /// 远处的簇照样要连续 `jumpConfirmUpdates` 次确认，确认期间原来的簇权重低也不算「走向丢失」
-    /// （否则判丢之后估计直接取最重的簇，等于绕过了确认）。false = 原有行为（不管远近都立刻切）。
+    /// Switch immediately when the original cluster's weight share falls below `keepClusterMinMass`, but only if the new cluster is near (≤ 2 × `jumpGateCm`);
+    /// distant clusters still need `jumpConfirmUpdates` consecutive confirmations, and low weight of the original cluster during confirmation does not count as "heading towards loss"
+    /// (otherwise after declaring loss the estimate would take the heaviest cluster directly, bypassing confirmation). false = original behaviour (switch immediately whether near or far).
     public var keepClusterRequiresNear = false
-    /// 已知起点开始的定位自己丢了（置信度持续低）：只在最后一次可靠位置（按推算一路平移）附近找回，
-    /// 半径 = `localRecoveryBaseCm` + `localRecoveryPerCm` × 丢了之后走过的路（上限 `localRecoveryMaxCm`）。
-    /// 这个圆只限制「注入的新粒子撒在哪」：已有的粒子不拉回圆里、也不因为在圆外扣分（公开数据集的移植上量过：
-    /// 圆外扣分让 P90 变差，丢了的时候真实位置常常就在圆外的那部分粒子里），估计和重新收敛照样看全部粒子。
-    /// 找回期间没有磁场数据的粒子不罚（不用 missingDataPenalty）。
-    /// 外部判定定错（declareLost，例如蓝牙说离得很远）不走局部找回：最后的「可靠位置」正是被否定的那个，直接全图找。
-    /// 丢了之后走了 `localRecoveryGlobalAfterCm` 还没找回，也改回全图找（起点 / 最后的可靠位置本身可能就是错的）。
-    /// false = 原有行为（全图重新找）。冷启动（没有起点）不受影响。
+    /// When positioning that started from a known start loses itself (persistently low confidence): recover only near the last reliable position (shifted along by dead reckoning),
+    /// radius = `localRecoveryBaseCm` + `localRecoveryPerCm` × distance walked since losing it (capped at `localRecoveryMaxCm`).
+    /// The circle only limits "where injected new particles go": existing particles are neither pulled into it nor penalized outside it (measured on the public dataset port:
+    /// penalizing outside the circle worsened P90, since when lost the true position is often among the particles outside it); estimation and reconvergence still use all particles.
+    /// During recovery, particles without field data are not penalized (no missingDataPenalty).
+    /// External judgement of a wrong fix (declareLost, e.g. Bluetooth says it is far away) skips local recovery: the last "reliable position" is exactly what was rejected, so search globally.
+    /// After walking `localRecoveryGlobalAfterCm` without recovering, also switch to a global search (the start / last reliable position itself may be wrong).
+    /// false = original behaviour (global re-search). Cold start (no start) is unaffected.
     public var localRecovery = false
     public var localRecoveryBaseCm: Double = 300
     public var localRecoveryPerCm: Double = 0.2
     public var localRecoveryMaxCm: Double = 3000
-    /// nil = 一直局部找回
+    /// nil = always local recovery
     public var localRecoveryGlobalAfterCm: Double?
 
-    // MARK: 冷启动收敛门（默认全是原有行为；`applyColdStartGate()` 打开）
+    // MARK: Cold-start convergence gates (all original behaviour by default; enabled by `applyColdStartGate()`)
     //
-    // 只在冷启动（reset 没给起点）、还没收敛、并且还没用过任何外部位置先验（蓝牙粗定位 / 标签范围 / 区域观测）时生效。
-    // 只靠地磁找位置时，走了十几米的磁场序列在大楼层里往往能对上好几处，过早宣布定到就是「很自信地定错」；
-    // 这几道门让滤波器宁可先不报位置。已知起点（跟踪）从不受影响。
+    // Active only during cold start (reset without a start), before convergence, and before any external position prior (Bluetooth coarse position / tag ranges / region observation) was used.
+    // When searching by magnetics alone, a dozen metres of field sequence often matches several places on a large floor, and declaring a fix too early is "confidently wrong";
+    // these gates make the filter prefer reporting nothing for now. Known-start tracking is never affected.
 
-    /// 找位置（冷启动或丢了之后重新找）至少走了这么远（cm）才允许宣布定到。0 = 不限制。
+    /// A fix may be declared only after the search (cold start or re-search after loss) has walked at least this far (cm). 0 = no limit.
     public var coldMinPathCm: Double = 0
-    /// 最重的簇的权重 ÷ 离它 `coldModeSeparationCm` 以外最重的另一个簇的权重，至少这么大才允许定到。0 = 不看。
+    /// Weight of the heaviest cluster ÷ weight of the heaviest other cluster beyond `coldModeSeparationCm` from it must be at least this to locate. 0 = ignored.
     public var coldModeRatio: Double = 0
     public var coldModeSeparationCm: Double = 500
-    /// 冷启动时要连续几次更新都满足收敛条件（原有行为 3 次）。
+    /// Consecutive updates meeting the convergence condition needed at cold start (originally 3).
     public var coldMinStreak: Int = 3
-    /// 首锁唯一性（冷启动 / 丢了重找、还没定到时）：簇半径内的粒子权重 ÷ 离簇中心 `coldLockAlternativeSeparationCm`
-    /// 以外的全部粒子权重，至少这么大才算「只有这一处对得上」。0 = 不看。
-    /// 和 `coldModeRatio` 的区别：那个只比远处最重的一个簇，这个把 3 m 外所有地方加起来比（几处各占一点也算没定下来）。
+    /// First-lock uniqueness (cold start / re-search, before locating): particle weight within the cluster radius ÷ all particle weight beyond `coldLockAlternativeSeparationCm`
+    /// from the cluster centre must be at least this to count as "only this place matches". 0 = ignored.
+    /// Difference from `coldModeRatio`: that one compares only against the heaviest distant cluster; this one sums everything beyond 3 m (several places each holding a little also counts as unsettled).
     public var coldLockAlternativeRatio: Double = 0
     public var coldLockAlternativeSeparationCm: Double = 300
-    /// 首锁残差（只在相关残差似然 `correlatedLikelihood` 下有）：簇里粒子估出的整体偏移（垂直、水平分量，µT）
-    /// 超过这么多就不锁——读数在这里要靠很大的整体偏移才对得上，说明哪儿都对不上（地图里没有的强磁点、没采过的地方）。0 = 不看。
+    /// First-lock residual (only with the correlated residual likelihood `correlatedLikelihood`): if the overall offset estimated by particles in the cluster (vertical, horizontal components, µT)
+    /// exceeds this, do not lock: readings matching here only through a large overall offset means nothing matches (a strong magnetic spot missing from the map, an unsurveyed place). 0 = ignored.
     public var coldLockMaxBiasUT: Double = 0
-    /// 有效粒子数 / 总粒子数至少这么大才允许定到（粒子太少撑着的「峰」不可信）。0 = 不看。
+    /// Effective particles / total particles must be at least this to locate (a "peak" held up by too few particles is untrustworthy). 0 = ignored.
     public var coldMinEffectiveRatio: Double = 0
-    /// 收敛门起作用时地磁似然用的温度（0 = 同 `likelihoodTemperature`）。
+    /// Temperature for the magnetic likelihood while the convergence gates are active (0 = same as `likelihoodTemperature`).
     public var coldSearchTemperature: Double = 0
-    /// 只靠地磁的冷启动报不报位置（产品决定，不是收敛判据）。false：冷启动（reset 没给起点）之后、还没用过任何外部位置先验
-    /// （蓝牙粗定位 / 标签范围 / 区域观测）之前，一律不宣布定到，等外部先验或用户指起点。默认 true（原有行为）。
-    /// 公开商场楼层上量过：只靠地磁冷启动，各种收敛门（走够路、峰够突出、连续更多次、有效粒子）组合下错定都还有 91～100%，
-    /// 十几米的磁场序列在八千多平米的楼层里能对上很多处。hpass-eval `--no-mag-only-cold-fix`。
+    /// Whether a magnetics-only cold start reports a position (a product decision, not a convergence criterion). false: after a cold start (reset without a start) and before any external position prior
+    /// (Bluetooth coarse position / tag ranges / region observation), never declare a fix; wait for an external prior or the user pointing the start. Default true (original behaviour).
+    /// Measured on public mall floors: with magnetics-only cold start, every combination of convergence gates (enough distance, prominent peak, more consecutive updates, effective particles) still gave 91–100% wrong fixes;
+    /// a dozen metres of field sequence matches many places on a floor of over eight thousand square metres. hpass-eval `--no-mag-only-cold-fix`.
     public var magOnlyColdStartReports = true
-    // MARK: 冷启动挑战者（默认关；小场地的 `liveColdStart` 打开）
+    // MARK: Cold-start challenger (off by default; enabled by `liveColdStart` on small venues)
     //
-    // 只靠地磁冷启动定到之后，后台再跑一个从零开始的冷启动搜索（挑战者）。粒子滤波的权重是相对的：
-    // 整团粒子都锁在错的地方时，归一化之后它照样「很有把握」，自己判不了丢；随机注入的零星新粒子在
-    // 位置 × 航向 × 步长比例里几乎碰不到对的假设。挑战者也定到了、而且离主滤波器的位置远（两个不同的假设）时，
-    // 两边在同一段观测上比证据（只比有地图数据粒子的地磁预测似然，不把运动扣分当成新观测），
-    // 达到换位门限就采用挑战者的粒子；小地图 PDR 的 C1 换位另需多个窗口支持（见 corroborateC1Challenger）。
-    // 主滤波器先到门限、或比满一个窗口都没分出胜负，就留主滤波器（维持现状），挑战者从零重新搜。
-    // 挑战者定到的位置离主滤波器很近 = 印证，也从零重新搜。用过外部位置先验（蓝牙 / 区域观测）或已知起点时不跑。
+    // After a magnetics-only cold start locates, a background cold-start search from scratch (the challenger) keeps running. Particle filter weights are relative:
+    // when the whole cloud is locked in the wrong place it is still "very confident" after normalization and cannot detect the loss itself; sporadic randomly injected particles in
+    // position × heading × step scale almost never hit the right hypothesis. When the challenger also locates far from the main filter (two different hypotheses),
+    // both compare evidence on the same observations (only the magnetic predictive likelihood of particles with map data; motion penalties are not counted as new observations),
+    // and once the switch threshold is reached the challenger's particles are adopted; small-map PDR C1 switching also needs support from several windows (see corroborateC1Challenger).
+    // If the main filter reaches the threshold first, or a full window passes without a winner, the main filter stays (status quo) and the challenger restarts from scratch.
+    // A challenger fix very close to the main filter = corroboration, and it restarts from scratch too. Not run after an external position prior (Bluetooth / region observation) or with a known start.
 
-    /// 打开冷启动挑战者
+    /// Enable the cold-start challenger
     public var coldChallenger = false
-    /// 一轮比证据最多比多少次观测更新（每次约 `updateDistanceCm`）
+    /// Maximum number of observation updates (about `updateDistanceCm` each) per evidence comparison round
     public var coldChallengerWindowUpdates = 20
-    /// 对数贝叶斯因子门限（任何一方领先这么多就判胜负）
+    /// Log Bayes factor threshold (whichever side leads by this much wins)
     public var coldChallengerLogBayesFactor: Double = log(100)
-    /// C1 远端换位要由多个有新读数的窗口支持；扣掉最有利的一次，剩余证据仍须过原门限。
+    /// A distant C1 switch must be supported by several windows with new readings; after removing the most favourable one, the remaining evidence must still pass the original threshold.
     public var corroborateC1Challenger = false
-    /// 挑战者定到的位置离主滤波器超过这么远（cm）才算另一个假设
+    /// A challenger fix counts as another hypothesis only if further than this (cm) from the main filter
     public var coldChallengerSeparationCm: Double = 500
-    /// 挑战者搜索时的粒子数（nil = 同 `coldStartParticleCount`）
+    /// Particle count for the challenger search (nil = same as `coldStartParticleCount`)
     public var coldChallengerParticleCount: Int?
 
-    /// 报的不确定度（`MagneticEstimate.uncertaintyCm`）用误差模型（`ReportedUncertainty`：全部粒子相对报的位置的散布，
-    /// 加上粒子步长比例散布塌缩后补回的那部分推算误差），不用簇内散布。只改报的数，位置、收敛 / 丢失判定都不变
-    /// （内部照旧用簇内散布，见 `MagneticEstimate.clusterUncertaintyCm`）。false = 原有行为。跟踪档、实时冷启动档打开
+    /// Reported uncertainty (`MagneticEstimate.uncertaintyCm`) uses the error model (`ReportedUncertainty`: spread of all particles around the reported position,
+    /// plus the dead-reckoning error restored after the particle step scale spread collapsed), not the in-cluster spread. Only the reported number changes; position and convergence / loss decisions stay the same
+    /// (internally the in-cluster spread is still used, see `MagneticEstimate.clusterUncertaintyCm`). false = original behaviour. Enabled by the tracking profile and live cold-start profile
     public var honestUncertainty = false
-    /// 误差模型里「这次推算的步长比例真实有多不准」（1σ，见 `ReportedUncertainty`）：计步 0.10、视觉里程计 0.02，配置档按运动来源给
+    /// "How inaccurate this walk's step scale really is" in the error model (1σ, see `ReportedUncertainty`): PDR 0.10, visual odometry 0.02, set by the profile per motion source
     public var reportScaleSigma: Double = ReportedUncertainty.pdrScaleSigma
 
-    /// 跟踪配置档的运动来源（nil = 不是跟踪档）。运动来源中途变了（视觉里程计没对齐 / 跟丢时计步顶上）
-    /// 用 `MagneticLocalizer.setOdometry` 换成对应那一套参数。
+    /// Motion source of the tracking profile (nil = not the tracking profile). When the motion source changes midway (visual odometry not aligned / lost, steps take over)
+    /// use `MagneticLocalizer.setOdometry` to switch to the matching parameter set.
     public var trackingOdometry: OdometrySource?
     public var trackingHeadingKnown = true
-    /// 配置档钉死的定到后地磁权重：`setOdometry` 换运动来源时不覆盖（Wi-Fi 冷启动档钉成 0）。nil = 按运动来源给
+    /// Post-lock magnetic weight pinned by the profile: not overwritten by `setOdometry` when the motion source changes (the Wi-Fi cold-start profile pins it to 0). nil = by motion source
     public var pinnedConvergedMagWeight: Double?
-    /// 已知起点开始的跟踪里，蓝牙（BLEAssist）只做软约束，而且只在蓝牙底图学过本场地标签范围时
-    /// （`BLEAssist.supportsSoftTracking`；人工打点的标签位置表合成的底图没有，照旧用硬约束）：
-    /// 有上限的软范围约束（见下；`bleSoftRangeWeight = 0` 时改用宽位置先验 σ ≥ `bleSoftPriorSigmaCm`、权重 `bleSoftPriorWeight`）；
-    /// 不挡收敛；蓝牙持续对不上时先只触发局部找回（`declareLost(local: true)`），找回后蓝牙还是不认就升级成全图找
-    /// （`BLEAssist.softEscalateAfter`）。
-    /// false = 原有行为（标签范围硬约束、对不上 / 不在采集区域就判丢全图找、挡收敛）。冷启动不受影响（学到的范围只在软约束里用）。
+    /// In tracking from a known start, Bluetooth (BLEAssist) is only a soft constraint, and only when the Bluetooth base map learned this venue's tag ranges
+    /// (`BLEAssist.supportsSoftTracking`; base maps synthesized from a manual tag location table have none and keep hard constraints):
+    /// capped soft range constraints (see below; with `bleSoftRangeWeight = 0` a wide position prior σ ≥ `bleSoftPriorSigmaCm` with weight `bleSoftPriorWeight` instead);
+    /// no convergence blocking; persistent Bluetooth disagreement first triggers only local recovery (`declareLost(local: true)`), and escalates to a global search if Bluetooth still disagrees after recovery
+    /// (`BLEAssist.softEscalateAfter`).
+    /// false = original behaviour (hard tag range constraints, disagreement / outside surveyed area declares loss and searches globally, convergence blocked). Cold start is unaffected (learned ranges are only used in soft constraints).
     public var bleSoftTracking = false
     public var bleSoftPriorSigmaCm: Double = 700
     public var bleSoftPriorWeight: Double = 0.2
-    /// 软约束时、底图学过本场地标签范围（`BLEFingerprintMap.learnedRanges`）：每片强标签一个有上限的软范围约束
-    /// 代替上面的宽位置先验。超出学到的 P90 范围才罚（σ `bleSoftRangeSigmaCm`），每片每次最多罚 `bleSoftRangeCapLog`，
-    /// 整体乘 `bleSoftRangeWeight`（0 = 不用，一律用宽位置先验）。
+    /// Soft constraint with a base map that learned this venue's tag ranges (`BLEFingerprintMap.learnedRanges`): one capped soft range constraint per strong tag
+    /// instead of the wide position prior above. Penalized only beyond the learned P90 range (σ `bleSoftRangeSigmaCm`), at most `bleSoftRangeCapLog` per tag per update,
+    /// multiplied overall by `bleSoftRangeWeight` (0 = unused, always the wide position prior).
     public var bleSoftRangeWeight: Double = 1
     public var bleSoftRangeSigmaCm: Double = 300
     public var bleSoftRangeCapLog: Double = 1
-    /// 软约束时蓝牙持续对不上是否触发局部找回（false = 只给先验，从不判丢）
+    /// Whether persistent Bluetooth disagreement under the soft constraint triggers local recovery (false = prior only, never declares loss)
     public var bleSoftLocalRecovery = true
 
-    // MARK: 携带模式（默认关：原有行为）
+    // MARK: Carry mode (off by default: original behaviour)
 
-    /// 按携带模式切换分模式参数（`carryTable`），携带姿态变了就按新模式的先验重撒航向偏差 / 步长比例、粒子位置不动、
-    /// 之后走一段不判丢（`MagneticLocalizer.setCarryMode` / `apply(_:)`）。只对计步运动来源有意义。
+    /// Switch per-mode parameters by carry mode (`carryTable`); when the carry pose changes, respread heading offsets / step scales with the new mode's prior, keeping particle positions,
+    /// and skip loss detection for a stretch afterwards (`MagneticLocalizer.setCarryMode` / `apply(_:)`). Only meaningful for step-counting motion.
     public var carryModeAdaptive = false
-    /// 分模式参数表（占位值，待自采 iPhone 双机数据标定；见 `CarryMotionTable.placeholder`）。
+    /// Per-mode parameter table (placeholders, to be calibrated on our own two-iPhone data; see `CarryMotionTable.placeholder`).
     public var carryTable = CarryMotionTable.placeholder
 
-    // MARK: 冷启动定到之后换跟踪档
+    // MARK: Switching to the tracking profile after a cold-start lock
 
-    /// 冷启动（reset 没给起点）定到之后打开跟踪档的跟踪策略（`applyTrackingStrategy`）：走到没采过的地方不算丢、
-    /// 远处的簇要连续确认、不在全图注入、丢了先在最后可靠位置附近找回，和已知起点跟踪一样。
-    /// 似然标定（观测噪声、相关长度、地磁权重、偏移估计）不换：后台挑战者用冷启动档，换位比证据时两边要是同一套似然。
-    /// 全图重找（declareLost、局部找回走太远还没找回）时换回冷启动档。false = 原有行为（一直用冷启动档）。
+    /// After a cold start (reset without a start) locates, enable the tracking profile's strategy (`applyTrackingStrategy`): unsurveyed places do not count as loss,
+    /// distant clusters need consecutive confirmation, no global injection, losing first recovers near the last reliable position, same as known-start tracking.
+    /// Likelihood calibration (observation noise, correlation length, magnetic weight, offset estimation) is not switched: the background challenger uses the cold-start profile, and comparing evidence for a switch needs the same likelihood on both sides.
+    /// A global re-search (declareLost, local recovery walked too far without recovering) switches back to the cold-start profile. false = original behaviour (cold-start profile throughout).
     public var trackingAfterColdConvergence = false
 
     public init() {}
 
-    /// 打开冷启动收敛门（推荐值见 `ColdStartGate`）：只用地磁冷启动时宁可不报位置，也不报错的。
+    /// Enables the cold-start convergence gates (recommended values in `ColdStartGate`): with a magnetics-only cold start, better report nothing than something wrong.
     public mutating func applyColdStartGate() {
         coldMinPathCm = ColdStartGate.minPathCm
         coldModeRatio = ColdStartGate.modeRatio
@@ -367,7 +367,7 @@ public struct MagneticConfig {
         coldSearchTemperature = ColdStartGate.searchTemperature
     }
 
-    /// 关掉冷启动收敛门（恢复原有行为）。
+    /// Disables the cold-start convergence gates (restores original behaviour).
     public mutating func clearColdStartGate() {
         let d = MagneticConfig()
         coldMinPathCm = d.coldMinPathCm
@@ -377,7 +377,7 @@ public struct MagneticConfig {
         coldSearchTemperature = d.coldSearchTemperature
     }
 
-    /// 冷启动收敛门是否打开（任何一道门不是原有行为）
+    /// Whether the cold-start convergence gates are on (any gate not at original behaviour)
     public var coldStartGateEnabled: Bool {
         let d = MagneticConfig()
         return coldMinPathCm != d.coldMinPathCm || coldModeRatio != d.coldModeRatio
@@ -386,7 +386,7 @@ public struct MagneticConfig {
     }
 }
 
-/// 冷启动收敛门的推荐值（见 `MagneticConfig.applyColdStartGate`）。
+/// Recommended values of the cold-start convergence gates (see `MagneticConfig.applyColdStartGate`).
 public enum ColdStartGate {
     public static let minPathCm: Double = 4000
     public static let modeRatio: Double = 5
@@ -430,54 +430,54 @@ public struct MagneticEstimate {
     public var reportedUncertaintyCm: Double {
         displayDisagreementCm.map { max(uncertaintyCm, $0) } ?? uncertaintyCm
     }
-    /// 位置，cm，地图系。
+    /// Position, cm, map frame.
     public var position: Point2
-    /// 报的 1σ 位置不确定度（cm，均方根半径 √(σx² + σy²)）。`MagneticConfig.honestUncertainty` 打开时是误差模型
-    /// （`ReportedUncertainty`），否则是最重粒子簇的簇内散布（原有行为）。
+    /// Reported 1σ position uncertainty (cm, RMS radius √(σx² + σy²)). With `MagneticConfig.honestUncertainty` it is the error model
+    /// (`ReportedUncertainty`), otherwise the in-cluster spread of the heaviest particle cluster (original behaviour).
     public var uncertaintyCm: Double
-    /// 0...1。簇内权重占比 × (1 − 不确定度 / 参考尺度)。
+    /// 0...1. In-cluster weight share × (1 − uncertainty / reference scale).
     public var confidence: Double
-    /// 有效粒子数 / 总粒子数。
+    /// Effective particles / total particles.
     public var effectiveRatio: Double
-    /// 已经做过几次观测更新。
+    /// Number of observation updates done.
     public var updates: Int
-    /// 是否已经收敛（冷启动时从 false 变 true）。
+    /// Whether converged (goes from false to true at cold start).
     public var converged: Bool
-    /// 位置仍在跟踪，但地磁尚未重新锚定；置信度和不确定度会随续航距离改变。
+    /// Position still tracked, but magnetics have not re-anchored yet; confidence and uncertainty change with coasting distance.
     public var inertialCoasting = false
     /// Render this geometry-checked trajectory without extra chord interpolation at corners.
     public internal(set) var wallMotionConstrained = false
-    /// 锚点在原地或同侧重锚后，局部粒子试探仍在进行。
+    /// After re-anchoring in place or on the same side, local particle probing is still in progress.
     public internal(set) var wallProbeActive = false
-    /// 本节拍实际通过的定位分支；是否跳过 3 m 由显示端以实际绘点为准。
+    /// Positioning branch actually taken this tick; whether a 3 m skip happened is decided by the display from the point actually drawn.
     public var positionChange: MagneticPositionChange? = nil
-    /// 估计点所在的房间（map.json 单元 id）。没有房间图或没打开 `MagneticConfig.reportRoom` 时为 nil
+    /// Room containing the estimate (map.json unit id). nil without a room graph or with `MagneticConfig.reportRoom` off
     public var roomId: String? = nil
-    /// 房间置信度：全部粒子里落在 `roomId` 这个房间的权重占比（0...1）
+    /// Room confidence: share of all particle weight in room `roomId` (0...1)
     public var roomMass: Double = 0
-    /// 房间置信度不够（< `MagneticConfig.roomPointMassThreshold`）：只报房间级，不画点
+    /// Room confidence too low (< `MagneticConfig.roomPointMassThreshold`): report only the room, draw no point
     public var roomOnly: Bool = false
-    /// 权重第二多的房间和它的权重占比（两个房间势均力敌时界面可以都提）
+    /// The second-heaviest room and its weight share (the UI can mention both when two rooms are evenly matched)
     public var roomRunnerUpId: String? = nil
     public var roomRunnerUpMass: Double = 0
-    /// 最重粒子簇的簇内散布（cm，收敛 / 丢失判定用的那个数；nil = 和 uncertaintyCm 相同）
+    /// In-cluster spread of the heaviest particle cluster (cm, the number used for convergence / loss decisions; nil = same as uncertaintyCm)
     public var clusterUncertaintyCm: Double? = nil
-    /// 主簇（`clusterRadiusCm` 以内）粒子航向偏差的加权圆周均值（rad，(−π, π]，NAV-003）。
-    /// 粒子推算方向 = 计步位移按 `bias` 逆时针旋转（见 predict）；没有粒子时 nil
+    /// Weighted circular mean of heading offsets of particles in the main cluster (within `clusterRadiusCm`) (rad, (−π, π], NAV-003).
+    /// Particle dead-reckoning direction = step displacement rotated counter-clockwise by `bias` (see predict); nil without particles
     public var headingBiasRad: Double? = nil
-    /// 主簇航向偏差的圆周标准差 √(−2 ln R)（rad）
+    /// Circular std dev √(−2 ln R) of main-cluster heading offsets (rad)
     public var headingBiasSigmaRad: Double? = nil
-    /// 主簇里航向偏差有两个以上相隔 ≥ 90° 的峰（第二峰权重 ≥ 20%）：航向有多个假设，不该给精确箭头
+    /// Main-cluster heading offsets have two or more peaks ≥ 90° apart (second peak weight ≥ 20%): heading has several hypotheses and no precise arrow should be shown
     public var headingMultimodal: Bool = false
 
-    /// 航向不确定度超过它就不出修正后的航向（rad）
+    /// No corrected heading is given when heading uncertainty exceeds this (rad)
     public static let maxHeadingSigmaRad: Double = 30 * Double.pi / 180
 
-    /// 计步航向（`FusionTypes` 约定：0 = 地图 +y，dx = L·sinθ、dy = L·cosθ）按粒子后验修正后的航向。
+    /// Step heading (`FusionTypes` convention: 0 = map +y, dx = L·sinθ, dy = L·cosθ) corrected by the particle posterior.
     ///
-    /// 粒子把计步位移 (L·sinθ, L·cosθ) 按 bias 做标准旋转 (x·cos b − y·sin b, x·sin b + y·cos b)，
-    /// 结果 = (L·sin(θ − b), L·cos(θ − b))：所以修正后的航向是 **θ − b**，不是 θ + b。
-    /// 航向偏差散布 > `maxHeadingSigmaRad` 或多峰时返回 nil（不给假的精确箭头）。
+    /// Particles rotate the step displacement (L·sinθ, L·cosθ) by bias with the standard rotation (x·cos b − y·sin b, x·sin b + y·cos b),
+    /// giving (L·sin(θ − b), L·cos(θ − b)): so the corrected heading is **θ − b**, not θ + b.
+    /// nil when heading offset spread > `maxHeadingSigmaRad` or multimodal (no fake precise arrow).
     public func correctedHeading(pdrHeadingRad: Double) -> Double? {
         guard let b = headingBiasRad, let sd = headingBiasSigmaRad, pdrHeadingRad.isFinite,
               sd <= Self.maxHeadingSigmaRad, !headingMultimodal else { return nil }
@@ -487,33 +487,33 @@ public struct MagneticEstimate {
     }
 }
 
-/// 报的不确定度的误差模型（`MagneticConfig.honestUncertainty`）。
+/// Error model of the reported uncertainty (`MagneticConfig.honestUncertainty`).
 ///
-/// 簇内散布当 1σ 太自信（Lab：真实计步跟踪 误差 / 1σ 的中位 2.4，自采办公室留一法 1.2、门店 3.8～5，二维高斯应是 0.83）：
-/// 1. 簇半径 2.5 m 截断：簇内散布最大也就 1.5～1.8 m，多峰时其余的峰不算；
-/// 2. 粒子的步长比例散布会塌：通道 / 墙把「走得太远」的粒子不断挡掉、重采样，步长比例的加权标准差从先验的 0.06
-///    掉到 0.01～0.03，粒子云沿走向的散布跟着变窄——但滤波器其实学不到步长（真实步长比例偏 1 的 0.1～0.2 在先验 2σ 外），
-///    塌了的时候误差反而最大（开发集：步长散布 < 0.04 的点误差中位 5～10 m，簇内散布才 0.5～1 m）。
-/// 基础 1σ² = 全部粒子相对报的位置的均方距离 + (√(σ_真² − σ_粒子²)₊ · min(L, 地图外框边长))²：
-/// σ_真 = 这次推算的步长比例真实有多不准（`MagneticConfig.reportScaleSigma`：计步 0.10 = 实测同一台 iPhone 各次的离散，
-/// 设备之间的偏差 0.84～1.18 更大；视觉里程计 0.02），σ_粒子 = 粒子步长比例的加权标准差，
-/// L = 上一次定位依据（已知起点、收敛、换成挑战者）之后走过的推算路程。粒子还留着这么大的步长散布时第二项为 0（散布本身就诚实）；
-/// 塌了多少就补回多少。地图外框边长封顶：误差不会比场地还大，小房间里墙不断把沿走向的误差「卡」回去。
-/// 标定只用开发集（公开 ILC 建图会话两折交叉的真实计步回放、另一套种子的合成办公室 / 两间房 / 冷启动），不用 Lab 打分的测试会话：
-/// 开发集 误差 / 1σ 的中位（目标 0.83，见 docs/lab-ci.md），σ_真 = 0.08 / 0.10 / 0.12：真实计步 1.22 / 1.08 / 0.98、
-/// 合成办公室 1.15 / 0.92 / 0.78、合成办公室冷启动 1.25 / 1.16 / 1.09；封顶改成 0.5 / 2 倍边长时差别不大（办公室 1.3 / 0.6 是两头）。
-/// 合成的「无偏」漂移（public/pdr、public/vio：起点就是真值、尺度误差零均值）本来就偏保守（0.3～0.7），这里只会更保守。
-/// 显示半径另取下限：发布点到全云加权均值、到最重簇中心两段距离的较大值。RMS 本已覆盖均值差，
-/// 但多峰时远处最重簇仍可能比 RMS 更远。这不是外部真值，不能检测粒子与发布点一起走错的共同偏差。
-/// 只有显示 / 录制端请求这个下限；有录制才查簇内地图覆盖。融合、导航和评测仍用原 1σ。
+/// The in-cluster spread as 1σ is overconfident (Lab: real PDR tracking median error / 1σ 2.4, own office leave-one-out 1.2, store 3.8–5; a 2D Gaussian should be 0.83):
+/// 1. the cluster radius is truncated at 2.5 m: in-cluster spread is at most 1.5–1.8 m, and other peaks are ignored when multimodal;
+/// 2. the particles' step scale spread collapses: aisles / walls keep blocking and resampling away particles that "walked too far", and the weighted std dev of step scale falls from the prior 0.06
+///    to 0.01–0.03, narrowing the cloud along the walking direction, but the filter cannot actually learn step length (real step scales 0.1–0.2 off 1 are outside the prior's 2σ),
+///    and error is largest exactly when it collapses (dev set: points with step spread < 0.04 have median error 5–10 m while the in-cluster spread is only 0.5–1 m).
+/// Base 1σ² = mean squared distance of all particles from the reported position + (√(σ_true² − σ_particles²)₊ · min(L, map bounding box side))²:
+/// σ_true = how inaccurate this walk's step scale really is (`MagneticConfig.reportScaleSigma`: PDR 0.10 = measured spread between walks on the same iPhone,
+/// with larger 0.84–1.18 differences between devices; visual odometry 0.02), σ_particles = weighted std dev of particle step scales,
+/// L = dead-reckoned distance since the last positioning basis (known start, convergence, switching to the challenger). While particles keep that much step spread, the second term is 0 (the spread is honest by itself);
+/// whatever collapsed is added back. Capped by the map bounding box side: error cannot exceed the venue, and in small rooms walls keep "catching" error along the walking direction.
+/// Calibrated only on the dev set (real PDR replays of public ILC mapping sessions with two-fold cross-validation, synthetic office / two rooms / cold start with another seed set), not the Lab-scored test sessions:
+/// dev set median error / 1σ (target 0.83, see docs/lab-ci.md), for σ_true = 0.08 / 0.10 / 0.12: real PDR 1.22 / 1.08 / 0.98,
+/// synthetic office 1.15 / 0.92 / 0.78, synthetic office cold start 1.25 / 1.16 / 1.09; capping at 0.5 / 2 × the side makes little difference (office 1.3 / 0.6 at the extremes).
+/// Synthetic "unbiased" drift (public/pdr, public/vio: start at truth, zero-mean scale error) is conservative already (0.3–0.7) and only becomes more conservative here.
+/// The display radius also has a floor: the larger of the distances from the published point to the whole-cloud weighted mean and to the heaviest cluster centre. RMS already covers the mean difference,
+/// but when multimodal a distant heaviest cluster can still be beyond the RMS. This is not external truth and cannot detect a common bias where particles and the published point are wrong together.
+/// Only the display / recording side requests this floor; in-cluster map coverage is only checked when recording. Fusion, navigation and evaluation still use the original 1σ.
 public enum ReportedUncertainty {
-    /// 计步的步长比例真实离散（1σ）
+    /// Real spread of PDR step scale (1σ)
     public static let pdrScaleSigma: Double = 0.10
-    /// 视觉里程计的尺度离散（1σ）
+    /// Scale spread of visual odometry (1σ)
     public static let vioScaleSigma: Double = 0.02
 }
 
-/// 可复现的随机数（测试要求结果稳定）。
+/// Reproducible random numbers (tests require stable results).
 struct MagRNG {
     private var state: UInt64
     init(seed: UInt64) { state = seed &+ 0x9E37_79B9_7F4A_7C15 }
@@ -534,7 +534,7 @@ struct MagRNG {
     }
 }
 
-/// 非线程安全，与其他 HPASSKit 对象一样要在同一串行队列上使用。
+/// Not thread-safe; like other HPASSKit objects, use it on one serial queue.
 public final class MagneticLocalizer {
     private struct ClusterEvidence {
         var center: Point2?
@@ -569,9 +569,9 @@ public final class MagneticLocalizer {
         }
     }
     public let field: MagneticFieldMap
-    /// 可走区域。nil 表示整张地图都能走（10×10 m 测试区）。定位中途地图几何变了用 `replaceGeometry` 换
+    /// Walkable area. nil means the whole map is walkable (10×10 m test area). Use `replaceGeometry` when the map geometry changes during positioning
     public private(set) var walkable: WalkableMap?
-    /// 货架射线投射，用于横向距离观测。
+    /// Shelf ray casting for lateral distance observations.
     public var raycaster: ShelfRaycaster?
 
     private var rng: MagRNG
@@ -593,7 +593,7 @@ public final class MagneticLocalizer {
     }
     private var xs: [Double] = []
     private var ys: [Double] = []
-    private var bias: [Double] = []     // 航向偏差，弧度
+    private var bias: [Double] = []     // heading offset, radians
     // Separate from the long-lived inertial-to-map bias. Each particle carries a
     // standardized phone-to-walk residual (maps/likelihood select its ancestry).
     private struct WalkingDraw {
@@ -603,7 +603,7 @@ public final class MagneticLocalizer {
     }
     private var walkingOffsets: [WalkingDraw] = []
     private var walkingOffsetStep: Int?
-    private var scale: [Double] = []    // 步长比例
+    private var scale: [Double] = []    // step scale
     private var logw: [Double] = []
     private struct ResidualPair {
         var vertical: CorrelatedResidualModel.State
@@ -617,15 +617,15 @@ public final class MagneticLocalizer {
     private var residuals: [ResidualPair] = []
     // Actual odometry since the last prediction, including movement with no trusted readings.
     private var residualDistanceCm = 0.0
-    /// 起伏模式：每个粒子沿自己走过的路，地图值的指数平均；读数的指数平均（NaN = 还没有）
+    /// Undulation mode: per-particle exponential average of map values along its own path; exponential average of readings (NaN = none yet)
     private var ema0: [Double] = [], ema1: [Double] = [], ema2: [Double] = []
-    /// 每个粒子自己的偏移估计（`particleOffsetFilter`；NaN = 还没有），和共用的方差 P（nil = 还没开始）
+    /// Per-particle offset estimates (`particleOffsetFilter`; NaN = none yet) and the shared variance P (nil = not started)
     private var off0: [Double] = [], off1: [Double] = [], off2: [Double] = []
     private var offP: (Double, Double, Double)?
-    /// 上一次更新有没有用「每个粒子自己估偏移」（运动来源中途换了时开关会变，变了就把两边的偏移状态清掉）
+    /// Whether the previous update used "per-particle offset estimation" (the switch can change when the motion source changes midway; when it does, offset state on both sides is cleared)
     private var particleOffsetWasActive = false
 
-    /// 这次更新用不用「每个粒子自己估偏移」：用的话返回温度
+    /// Whether this update uses "per-particle offset estimation": returns the temperature if so
     var particleOffsetTemperatureInUse: Double? {
         if config.particleOffsetFilter { return max(config.particleOffsetTemperature, 1e-6) }
         guard config.particleOffsetFromMap, config.trackingOdometry == .pdr, config.pinnedConvergedMagWeight == nil,
@@ -633,12 +633,12 @@ public final class MagneticLocalizer {
         return max(t, 1)
     }
     private var obsEma: (Double, Double, Double)?
-    /// 混合模式：这次读数相对地图的整体偏移（定到之后才有）
+    /// Mixed mode: this walk's overall offset relative to the map (only after locating)
     private var offsetEst: MagneticFeature?
-    /// 稳健偏移估计攒的残差（offsetWarmupUpdates > 0 时）
+    /// Residuals accumulated for robust offset estimation (when offsetWarmupUpdates > 0)
     private var offsetResiduals: [MagneticFeature] = []
     public var currentOffset: MagneticFeature? { offsetEst }
-    /// 粒子的加权平均位置（测试用）
+    /// Weighted mean particle position (for tests)
     var particleMean: Point2 {
         let m = logw.max() ?? 0
         var w = 0.0, x = 0.0, y = 0.0
@@ -680,10 +680,10 @@ public final class MagneticLocalizer {
     private var updateCount = 0
     private var lastEffectiveRatio = 1.0
     private var coldStart = false
-    /// 冷启动定到后换成了跟踪档（`MagneticConfig.trackingAfterColdConvergence`）；换之前的冷启动档存在 `coldProfile`
+    /// Switched to the tracking profile after a cold-start lock (`MagneticConfig.trackingAfterColdConvergence`); the cold-start profile before switching is kept in `coldProfile`
     public private(set) var trackingAfterCold = false
     private var coldProfile: MagneticConfig?
-    /// 已知起点开始，或冷启动定到后已换成跟踪档：可以围着最后一次可靠位置局部找回
+    /// Started from a known start, or switched to the tracking profile after a cold-start lock: local recovery around the last reliable position is possible
     private var trackingAnchored: Bool { startedFromPrior || trackingAfterCold }
     var stableClusterTies = false
     var coldSequenceDiagnostics = false
@@ -734,9 +734,9 @@ public final class MagneticLocalizer {
     private var lowStreak = 0
     private var firstUpdateDone = false
     private var headingUnknown = false
-    /// 有磁场数据（并且能走）的格子中心，冷启动撒点和跟丢后注入粒子都只在这里面。
+    /// Centres of cells with field data (and walkable); cold-start spreading and post-loss injection only use these.
     private var mappedCells: [Point2] = []
-    /// 当前认定的位置（簇中心）。跳到远处另一个簇需要连续确认。
+    /// Currently accepted position (cluster centre). Jumping to another distant cluster needs consecutive confirmation.
     private var committed: Point2?
     private var lastTrackedPosition: Point2?
     private var unsurveyedCoastRooms: Set<Int>?
@@ -752,66 +752,66 @@ public final class MagneticLocalizer {
     private var coastFreshAtCm: Double?
     private var coastOutsideRoomCm = 0.0
     private var coastEntryBlocked = false
-    /// 交回跟踪后，在下一次有新鲜、有图的观测更新前，维持推算锚点和不确定度下限。
+    /// After handing back to tracking, keep the dead-reckoning anchor and uncertainty floor until the next fresh observation update with map data.
     private var coastHandoffSigmaCm: Double?
     private var switchStreak = 0
-    /// 收敛判定要求「簇的移动和实际走的一致」：上次更新时的簇中心，以及之后累计的平均位移。
+    /// Convergence requires "the cluster moves consistently with actual walking": cluster centre at the last update, and the mean displacement accumulated since.
     private var lastCenter: Point2?
     private var motionSinceUpdate = Point2.zero
-    /// 这次是从已知起点开始的（reset 给了 start）
+    /// This run started from a known start (reset was given a start)
     public private(set) var startedFromPrior = false
-    /// 局部找回：最后一次可靠位置（丢了之后按粒子平均位移一路平移）和之后走过的路
+    /// Local recovery: last reliable position (shifted along by mean particle displacement after loss) and distance walked since
     private var lastGoodFix: Point2?
     private var sinceGoodCm = 0.0
-    /// 正在局部找回（已知起点开始、现在没把握、打开了 localRecovery）
+    /// Local recovery in progress (started from a known start, not confident now, localRecovery on)
     private var recoveringLocally: Bool { config.localRecovery && trackingAnchored && !hasConverged && lastGoodFix != nil }
-    /// 局部找回的半径（cm）
+    /// Local recovery radius (cm)
     public var localRecoveryRadiusCm: Double? {
         guard recoveringLocally else { return nil }
         return min(config.localRecoveryBaseCm + config.localRecoveryPerCm * sinceGoodCm, config.localRecoveryMaxCm)
     }
-    /// 局部找回的中心（只读，测试 / 调试用）
+    /// Local recovery centre (read-only, for tests / debugging)
     public var localRecoveryCenter: Point2? { recoveringLocally ? lastGoodFix : nil }
-    /// 局部找回没找到、改回全图找的次数
+    /// Number of times local recovery failed and switched to a global search
     public private(set) var globalFallbackCount = 0
-    /// 正在为远处的簇做跳转确认（keepClusterRequiresNear），这次更新不算「走向丢失」
+    /// Confirming a jump to a distant cluster (keepClusterRequiresNear); this update does not count as "heading towards loss"
     private var holdingAgainstFar = false
-    /// reset 之后用过外部位置先验（蓝牙粗定位、标签范围、区域观测）。冷启动收敛门只在没用过时生效
+    /// An external position prior was used since reset (Bluetooth coarse position, tag ranges, region observation). Cold-start convergence gates only apply when none was used
     public private(set) var externalPriorApplied = false
-    /// 这一轮找位置（冷启动或丢了之后）走过的路（cm），冷启动收敛门的「至少走多远」用
+    /// Distance walked (cm) in this search round (cold start or after loss), for the gates' "minimum distance"
     public private(set) var searchPathCm = 0.0
-    /// 冷启动收敛门现在是否在起作用（冷启动、没收敛、没用过外部先验、配置打开了）
+    /// Whether the cold-start convergence gates are active now (cold start, not converged, no external prior used, enabled in config)
     public var coldStartGateActive: Bool {
         coldStart && !hasConverged && !externalPriorApplied && config.coldStartGateEnabled
     }
-    /// 现在用的丢失置信度门限（用过外部位置先验之后可以不同，见 `MagneticConfig.lostConfidenceWithExternalPrior`）
+    /// Loss confidence threshold in use now (may differ after an external position prior was used, see `MagneticConfig.lostConfidenceWithExternalPrior`)
     public var effectiveLostConfidence: Double {
         externalPriorApplied ? (config.lostConfidenceWithExternalPrior ?? config.lostConfidence) : config.lostConfidence
     }
-    /// 现在是「只靠地磁的冷启动、按配置不报位置」（`MagneticConfig.magOnlyColdStartReports = false`）
+    /// Currently a "magnetics-only cold start that is configured not to report" (`MagneticConfig.magOnlyColdStartReports = false`)
     public var magOnlyColdStartSuppressed: Bool {
         !config.magOnlyColdStartReports && coldStart && !hasConverged && !externalPriorApplied
     }
 
-    // MARK: 携带模式
+    // MARK: Carry mode
 
-    /// 当前携带模式（`setCarryMode` / `apply` 给的；reset 后回到 unknown，调用方要重新告知）。
+    /// Current carry mode (from `setCarryMode` / `apply`; back to unknown after reset, and the caller must tell it again).
     public private(set) var carryMode: CarryMode = .unknown
-    /// 携带模式重撒之后还剩多远（cm）不判丢。
+    /// Remaining distance (cm) without loss detection after a carry-mode respread.
     private var lostSuppressRemainingCm = 0.0
-    /// 正处在「刚重撒、不判丢」的保护期。
+    /// In the "just respread, no loss detection" protection period.
     public var lostSuppressed: Bool { lostSuppressRemainingCm > 0 }
-    /// 重撒过几次（诊断 / 测试）。
+    /// Number of respreads (diagnostics / tests).
     public private(set) var respreadCount = 0
 
-    /// 携带模式变了 / 「操作手机」事件：每个粒子的航向偏差和步长比例重新撒开，**粒子位置不动**（不是全图找回），
-    /// 之后走 `suppressLostCm` 不判丢（航向整圆撒开后置信度必然先掉，等走一段磁场把航向挑出来）。
-    /// 扩展自 `setOdometry` 的做法（来源变了按初始 σ 再撒开），区别是这里可以整圆、多峰、也可以不保留原偏差：
-    /// - `spreadDeg` nil：整圆均匀（夹角完全未知：口袋 / 包 / 摆臂）；
-    /// - 否则偏差 = (keepBias ? 原偏差 : 0) + 随机选一个 `centersDeg` 里的中心 + N(0, spreadDeg)（通话 ±90° 双峰）；
-    /// - 步长比例在原值附近再撒 N(0, scaleSigma ?? config.initialScaleSigma)。
-    /// 冷启动（没收敛）时只重撒航向偏差 / 步长比例，**不进**「刚重撒」保护期：保护期里地磁按找位置的强度、不按残差相关长度折算，
-    /// 冷启动收敛门的温度是带着这个折算调的，冷启动时进保护期会过度自信地错定（评审；违反「只靠地磁冷启动不报错位置」）。
+    /// Carry mode changed / "handling the phone" event: each particle's heading offset and step scale are respread, **particle positions unchanged** (not a global recovery),
+    /// and no loss is declared for `suppressLostCm` (confidence necessarily drops after a full-circle heading spread; walk a stretch until the field picks the heading).
+    /// Extends the approach of `setOdometry` (respread with the initial σ when the source changes), except that here it can be full-circle, multimodal, and need not keep the original offsets:
+    /// - `spreadDeg` nil: uniform over the circle (angle completely unknown: pocket / bag / swinging);
+    /// - otherwise offset = (keepBias ? original offset : 0) + a random centre from `centersDeg` + N(0, spreadDeg) (phone call ±90° bimodal);
+    /// - step scale respread around its value by N(0, scaleSigma ?? config.initialScaleSigma).
+    /// During cold start (not converged), only heading offsets / step scales are respread, **without** entering the protection period: in it magnetics use search strength without the residual correlation-length discount,
+    /// and the cold-start gate temperature was tuned with that discount, so entering protection during cold start would lock wrong overconfidently (review; violates "magnetics-only cold start never reports wrong positions").
     public func carryModeChanged(spreadDeg: Double?, centersDeg: [Double] = [0], scaleSigma: Double? = nil,
                                  keepBias: Bool = false, suppressLostCm: Double = 1500) {
         straightHeadingMotion = StraightHeadingMotion()
@@ -835,9 +835,9 @@ public final class MagneticLocalizer {
         respreadCount += 1
     }
 
-    /// 告知携带模式（App 自己的分类器，或 FusionEngine 的事件）。`config.carryModeAdaptive` 关着、不是携带姿态、
-    /// 或运动来源是视觉里程计时什么都不做。切分模式参数；`respread` 且携带姿态真的变了（上一个也是携带姿态）才重撒。
-    /// 第一次告知不重撒：起点 / 上一轮的航向先验还有效。返回是否重撒了。
+    /// Reports the carry mode (the App's own classifier, or FusionEngine events). Does nothing when `config.carryModeAdaptive` is off, the mode is not a carry pose,
+    /// or the motion source is visual odometry. Switches per-mode parameters; respreads only with `respread` and a real carry pose change (the previous one was a carry pose too).
+    /// The first report does not respread: the start / previous heading prior is still valid. Returns whether it respread.
     @discardableResult
     public func setCarryMode(_ mode: CarryMode, respread: Bool = true) -> Bool {
         guard config.carryModeAdaptive, mode.isCarryPosture else { return false }
@@ -852,9 +852,9 @@ public final class MagneticLocalizer {
         return true
     }
 
-    /// 吃 FusionEngine 的携带模式事件：initial 只切参数；changed 按新模式先验重撒；handled 在原偏差附近撒开。
-    /// 混合 PDR 传入 `preserveHeading`：携带夹角由独立的方向先验处理，不重撒地图对齐偏差。
-    /// `config.carryModeAdaptive` 关着或运动来源是视觉里程计时什么都不做。返回是否重撒了。
+    /// Consumes FusionEngine carry-mode events: initial only switches parameters; changed respreads with the new mode's prior; handled spreads around the existing offsets.
+    /// Mixed PDR passes `preserveHeading`: the carry angle is handled by an independent direction prior, so map alignment offsets are not respread.
+    /// Does nothing when `config.carryModeAdaptive` is off or the motion source is visual odometry. Returns whether it respread.
     @discardableResult
     public func apply(_ ev: CarryMotionEvent, preserveHeading: Bool = false) -> Bool {
         guard config.carryModeAdaptive, config.trackingOdometry != .vio else { return false }
@@ -882,7 +882,7 @@ public final class MagneticLocalizer {
         }
     }
 
-    /// 粒子步长比例的加权中位数和加权标准差（在线标定步长 K 用：收敛后走一段，中位数回写当前模式的 K）。
+    /// Weighted median and weighted std dev of particle step scales (for online step K calibration: after converging and walking a stretch, the median is written back to the current mode's K).
     public func scaleStatistics() -> (median: Double, sigma: Double) {
         guard !xs.isEmpty else { return (1, 0) }
         let mx = logw.max() ?? 0
@@ -900,7 +900,7 @@ public final class MagneticLocalizer {
         return (med, (v / total).squareRoot())
     }
 
-    /// 步长 K 吸收了 `factor` 之后，把每个粒子的步长比例除以同一个 factor：净位移不变，比例回到 1 附近。
+    /// After step K absorbed `factor`, divide every particle's step scale by the same factor: net displacement unchanged, scales back near 1.
     public func absorbStepScale(_ factor: Double) {
         guard factor.isFinite, factor > 0.3, factor < 3 else { return }
         challenger?.absorbStepScale(factor)
@@ -934,9 +934,9 @@ public final class MagneticLocalizer {
         return out
     }
 
-    /// 定位中途地图几何变了（挪了货架 / 墙 / 门、改了通道，NAV-001）：换成新的可走区域和射线模型，不重新开始。
-    /// 冷启动撒粒子的范围按新可走区域重算；落进新障碍物里的粒子挪到 2 m 内最近的可走处，挪不了的大幅降权。
-    /// 后台挑战者一起换。
+    /// Map geometry changed during positioning (shelves / walls / doors moved, aisles changed, NAV-001): switch to the new walkable area and ray model without restarting.
+    /// The cold-start spreading area is recomputed from the new walkable area; particles inside new obstacles move to the nearest walkable place within 2 m, and those that cannot are heavily down-weighted.
+    /// The background challenger is switched too.
     public func replaceGeometry(walkable w: WalkableMap?, raycaster rc: ShelfRaycaster?) {
         clearClusterEvidence()
         walkable = w
@@ -964,7 +964,7 @@ public final class MagneticLocalizer {
         challenger?.replaceGeometry(walkable: w, raycaster: rc)
     }
 
-    /// 有磁场数据的面积（m²），冷启动只在这里面找。
+    /// Area with field data (m²); cold start searches only inside it.
     public var mappedAreaM2: Double { Double(mappedCells.count) * field.cellCm * field.cellCm / 10_000 }
 
     private func resetMagneticHistory() {
@@ -1005,10 +1005,10 @@ public final class MagneticLocalizer {
 
     private func randomPosition() -> Point2 { randomPositionWithAnchor().point }
 
-    /// 随机位置，外加一个保证可走的「锚点」（选中的有数据格子中心；没有时为 nil）。
-    /// 格内偏移最多半格，可能落到通道外，调用方可以退回锚点。
+    /// A random position plus a walkable "anchor" (the centre of the chosen cell with data; nil if none).
+    /// The in-cell offset is at most half a cell and may fall outside the aisles; callers can fall back to the anchor.
     private func randomPositionWithAnchor() -> (point: Point2, anchor: Point2?) {
-        // 只在有磁场数据的地方找：没采集过的地方本来就没法用地磁定位
+        // Search only where there is field data: unsurveyed places cannot be positioned by magnetics anyway
         if !mappedCells.isEmpty {
             let c = mappedCells[min(Int(rng.uniform() * Double(mappedCells.count)), mappedCells.count - 1)]
             let h = field.cellCm / 2
@@ -1020,14 +1020,14 @@ public final class MagneticLocalizer {
         return (Point2(rng.uniform() * field.widthCm, rng.uniform() * field.heightCm), nil)
     }
 
-    /// 重新开始。start 为 nil 时在可走区域（没有通道信息就是整张图）均匀撒点；
-    /// 否则以 start 为中心，spreadCm 为 1σ。
+    /// Restarts. With a nil start, spread uniformly over the walkable area (the whole map without aisle information);
+    /// otherwise centred on start with spreadCm as 1σ.
     ///
-    /// - Parameter headingUnknown: 位置已知但朝向不知道（或冷启动）。此时粒子的航向偏差在整圆上均匀取值。
-    /// - Parameter priorFraction: 朝向不知道时，有一部分粒子仍按惯导给的方向（偏差 1σ = `initialHeadingBiasSigmaDeg`），
-    ///   其余在整圆上均匀。惯导方向来自罗盘 + 地图朝向时设 0.5 左右；完全没有参考时设 0。
-    /// - Parameter walkableTries: 给了 start 时，撒到不可走区域的粒子重新抽几次（0 = 原有行为：直接挪到 3 m 内最近的可走点）。
-    ///   撒得很开（例如 Wi-Fi 粗定位，σ 8 m）时用：挪到最近可走点会把粒子堆在通道边上。
+    /// - Parameter headingUnknown: position known but heading unknown (or cold start). Particle heading offsets are then uniform over the circle.
+    /// - Parameter priorFraction: with unknown heading, a share of particles still follows the inertial direction (offset 1σ = `initialHeadingBiasSigmaDeg`),
+    ///   the rest uniform over the circle. Around 0.5 when the inertial direction comes from compass + map orientation; 0 with no reference at all.
+    /// - Parameter walkableTries: with a start, particles landing in non-walkable areas are redrawn this many times (0 = original behaviour: move to the nearest walkable point within 3 m).
+    ///   For very wide spreads (e.g. Wi-Fi coarse position, σ 8 m): moving to the nearest walkable point would pile particles up along aisle edges.
     public func reset(start: Point2?, spreadCm: Double = 150, headingUnknown: Bool = false, priorFraction: Double = 0,
                       walkableTries: Int = 0) {
         straightHeadingMotion = StraightHeadingMotion()
@@ -1044,7 +1044,7 @@ public final class MagneticLocalizer {
         sequenceHandoffOccurred = false
         sequenceHandoffMethod = nil
         vectorHandoffOccurred = false
-        pathSinceResetCm = start == nil ? 0 : 3000     // 已知起点：不用等走够路
+        pathSinceResetCm = start == nil ? 0 : 3000     // known start: no need to walk far first
         sinceFixCm = 0
         stationaryFrozen = false
         frozenBuffer.removeAll()
@@ -1117,31 +1117,31 @@ public final class MagneticLocalizer {
         clearWallStall()
     }
 
-    /// 是否已经收敛（有把握）
+    /// Whether converged (confident)
     public var isConverged: Bool { hasConverged }
 
-    /// 外部判断「现在不在采集过的区域」（例如听到的标签大多不在指纹里）时设为 true：不允许收敛，
-    /// 宁可不显示位置，也不在别处「定」一个错的。
+    /// Set to true when judged from outside "not in a surveyed area now" (e.g. most heard tags are missing from the fingerprints): convergence is not allowed,
+    /// better show no position than "fix" a wrong one elsewhere.
     public var convergenceBlocked = false
-    /// 有标签约束时（BLEAssist 设）：没有磁场数据的地方不罚。全场只有一小部分采过磁场，重罚会把粒子都推到
-    /// 采过的地方，人在没采过的地方时就会「先漂到别处、走几步再被标签拉回来」；标签全场都有，交给标签定。
+    /// With tag constraints (set by BLEAssist): places without field data are not penalized. Only a small part of the venue has surveyed field; a heavy penalty pushes particles to
+    /// surveyed places, and when the person is somewhere unsurveyed the dot "drifts elsewhere first and is pulled back by tags after a few steps"; tags cover the whole venue, so let them decide.
     public var missingDataPenaltyOverride: Double?
-    /// 外部（BLEAssist）给的：当前位置落在几成强标签的范围里；nil = 不知道
+    /// Given from outside (BLEAssist): fraction of strong tags whose ranges contain the current position; nil = unknown
     public var externalAgreement: Double?
-    /// 当前地磁权重（0…1，adaptiveMagWeight 打开时才变），和它的各项因子（调试 / 日志用）
+    /// Current magnetic weight (0…1, changes only with adaptiveMagWeight) and its factors (debugging / logs)
     public private(set) var magneticWeight = 1.0
     public private(set) var magWeightFactors: (coverage: Double, path: Double, info: Double, agree: Double) = (1, 1, 1, 1)
     private var pathSinceResetCm = 0.0
-    /// 上一次定位依据（reset 给了起点、收敛、换成挑战者）之后走过的推算路程（cm），报的不确定度用（见 `ReportedUncertainty`）
+    /// Dead-reckoned distance (cm) since the last positioning basis (reset with a start, convergence, switching to the challenger), for the reported uncertainty (see `ReportedUncertainty`)
     public private(set) var sinceFixCm = 0.0
     private var recentTotals: [Double] = []
     private var weightUpdates = 0
 
-    /// 外部判断「定错了」（例如蓝牙粗定位持续离得很远）：退回没把握的状态，重新找。
-    /// 粒子不清空，靠后面的观测和外部粗定位把它们拉回去。
-    /// 不做局部找回：最后一次可靠位置就是刚被否定的那个，围着它找等于往回拉。
-    /// - Parameter local: true 且是已知起点开始、打开了 localRecovery 时，只在最后一次可靠位置附近找回（和自己丢了一样），
-    ///   不全图找；用于外部证据（跟踪时的蓝牙）只说明「不太对」、但不足以否定整个跟踪的情况。
+    /// Judged "wrong fix" from outside (e.g. the Bluetooth coarse position stays far away): back to not confident, search again.
+    /// Particles are not cleared; later observations and the external coarse position pull them back.
+    /// No local recovery: the last reliable position is exactly what was just rejected, and searching around it would pull back there.
+    /// - Parameter local: when true, started from a known start and localRecovery is on, recover only near the last reliable position (as when lost by itself),
+    ///   without a global search; for external evidence (Bluetooth while tracking) that only says "something is off" but is not enough to reject the whole track.
     public func declareLost(local: Bool) {
         guard local, config.localRecovery, trackingAnchored, hasConverged else { declareLost(); return }
         let fix = coastDistanceCm != nil ? committed : (lastGoodFix ?? committed)
@@ -1182,8 +1182,8 @@ public final class MagneticLocalizer {
         meanMotion = .zero
     }
 
-    /// 运动来源换了（视觉里程计 ↔ 计步）：跟踪配置档换成对应的参数，粒子的航向偏差 / 步长比例按新来源的初始 1σ
-    /// 再撒开一些（两路的误差互不相关，之前学到的偏差不能直接沿用）。不是跟踪档（冷启动）或来源没变时什么都不做。
+    /// Motion source changed (visual odometry ↔ steps): switch the tracking profile to the matching parameters and respread particle heading offsets / step scales somewhat with the new source's initial 1σ
+    /// (errors of the two are uncorrelated, so previously learned offsets cannot carry over). Does nothing outside the tracking profile (cold start) or when the source is unchanged.
     public func setOdometry(_ o: OdometrySource) {
         guard let cur = config.trackingOdometry, cur != o else { return }
         straightHeadingMotion = StraightHeadingMotion()
@@ -1196,9 +1196,9 @@ public final class MagneticLocalizer {
         }
     }
 
-    /// 外部给的「粗位置」（蓝牙指纹）：每个粒子按离 `center` 的距离加权（高斯，σ = sigmaCm）。
-    /// 还没收敛时再把权重最低的一部分粒子换成撒在 `center` 附近的新粒子（朝向全方向），冷启动几秒就能圈到对的区域。
-    /// - Parameter weight: 0...1，收敛后应该给小一点（只当约束，不抢地磁的主导）。
+    /// External "coarse position" (Bluetooth fingerprint): each particle weighted by its distance from `center` (Gaussian, σ = sigmaCm).
+    /// Before convergence, the lowest-weight share of particles is also replaced by new particles around `center` (all headings), so a cold start is corralled into the right area within seconds.
+    /// - Parameter weight: 0...1; should be smaller after convergence (a constraint only, not taking over from magnetics).
     public func applyPositionPrior(_ center: Point2, sigmaCm: Double, weight: Double, injectFraction: Double = 0) {
         guard !xs.isEmpty, sigmaCm > 0, weight > 0 else { return }
         externalPriorApplied = true
@@ -1219,7 +1219,7 @@ public final class MagneticLocalizer {
                 bias[k] = headingUnknown ? (rng.uniform() * 2 - 1) * Double.pi : rng.normal() * config.initialHeadingBiasSigmaDeg * Double.pi / 180
                 forgetWalkingOffset(at: k)
                 scale[k] = 1 + rng.normal() * config.initialScaleSigma
-                logw[k] = floorW - 2          // 新粒子先给一个中等偏低的权重，靠后面的地磁观测说话
+                logw[k] = floorW - 2          // new particles start with a moderately low weight and let later magnetic observations speak
                 forgetResidual(at: k)
                 if k < ema0.count { ema0[k] = .nan; ema1[k] = .nan; ema2[k] = .nan }
                 if k < off0.count { off0[k] = .nan; off1[k] = .nan; off2[k] = .nan }
@@ -1228,9 +1228,9 @@ public final class MagneticLocalizer {
         normalize()
     }
 
-    /// 重尾的「粗位置」观测（Wi-Fi 指纹等，偶尔偏很远）：每个粒子按离 `center` 的距离加 Student-t 对数似然
-    /// −(ν+1)/2 · ln(1 + (d/σ)²/ν) × weight。比高斯（applyPositionPrior）宽容：一次离谱的粗定位不会把对的粒子全压掉。
-    /// 有效粒子数低了就重采样（不等下一次地磁更新）。
+    /// Heavy-tailed "coarse position" observation (Wi-Fi fingerprints etc., occasionally far off): each particle adds the Student-t log likelihood by its distance from `center`
+    /// −(ν+1)/2 · ln(1 + (d/σ)²/ν) × weight. More forgiving than a Gaussian (applyPositionPrior): one absurd coarse fix does not crush all the right particles.
+    /// Resamples when the effective particle count is low (without waiting for the next magnetic update).
     public func applyRobustPositionPrior(_ center: Point2, sigmaCm: Double, nu: Double = 3, weight: Double = 1) {
         guard !xs.isEmpty, sigmaCm > 0, nu > 0, weight > 0 else { return }
         let inv = 1 / (sigmaCm * sigmaCm * nu), k = weight * (nu + 1) / 2
@@ -1243,7 +1243,7 @@ public final class MagneticLocalizer {
         if lastEffectiveRatio < config.resampleThreshold { resample(to: xs.count) }
     }
 
-    /// 全部粒子的加权平均位置、位置散布（cm，√(σx² + σy²)）和航向偏差的圆周标准差（度），不分簇。
+    /// Weighted mean position of all particles, position spread (cm, √(σx² + σy²)) and circular std dev of heading offsets (degrees), without clustering.
     public func weightedSpread() -> (mean: Point2, spreadCm: Double, headingSpreadDeg: Double) {
         guard !xs.isEmpty else { return (.zero, .infinity, 180) }
         let mx = logw.max() ?? 0
@@ -1258,12 +1258,12 @@ public final class MagneticLocalizer {
             let w = exp(logw[i] - mx), dx = xs[i] - m.x, dy = ys[i] - m.y
             v += w * (dx * dx + dy * dy)
         }
-        // 圆周标准差 √(−2 ln R)，R = 平均合向量长度
+        // Circular std dev √(−2 ln R), R = mean resultant length
         let r = min(max((sc * sc + ss * ss).squareRoot() / sw, 1e-12), 1)
         return (m, (v / sw).squareRoot(), (-2 * log(r)).squareRoot() * 180 / Double.pi)
     }
 
-    /// 航向偏差的加权直方图（整圆分 `bins` 格，第 k 格 = [−180° + k·360°/bins, …)，和为 1）。诊断用（hpass-eval --diag-out）
+    /// Weighted histogram of heading offsets (circle split into `bins`, bin k = [−180° + k·360°/bins, …), summing to 1). For diagnostics (hpass-eval --diag-out)
     public func headingBiasHistogram(bins: Int = 12) -> [Double] {
         let nb = max(bins, 1)
         var h = [Double](repeating: 0, count: nb)
@@ -1280,10 +1280,10 @@ public final class MagneticLocalizer {
         return tot > 0 ? h.map { $0 / tot } : h
     }
 
-    /// 标签范围约束：每片听到的标签都要求「人在它 rangeCm 以内」（按信号强弱定，实测 P90：−75 dBm 2.5 m、
-    /// −80 3.2 m、−85 5 m、−90 8 m）。磁场平缓的地方几处长得像，粒子会被拉到别处；附近没有这片标签的位置直接被压下去。
-    /// 每片标签的惩罚有上限 capLog（标签表个别位置不对、反射，不至于一片就把正确的位置否掉）。
-    /// 还没定到时，把一部分最差的粒子撒到最强那片标签的范围里。
+    /// Tag range constraints: each heard tag requires "the person is within rangeCm of it" (by signal strength, measured P90: −75 dBm 2.5 m,
+    /// −80 3.2 m, −85 5 m, −90 8 m). Where the field is gentle several places look alike and particles get pulled elsewhere; positions without that tag nearby are pushed down directly.
+    /// The penalty per tag is capped at capLog (a few wrong table positions or reflections cannot veto the right position on their own).
+    /// Before locating, some of the worst particles are spread into the strongest tag's range.
     public func applyTagRanges(_ tags: [(position: Point2, rangeCm: Double)], sigmaCm: Double = 150, capLog: Double = 3,
                                weight: Double = 1, injectFraction: Double = 0) {
         guard !xs.isEmpty, !tags.isEmpty, weight > 0 else { return }
@@ -1320,10 +1320,10 @@ public final class MagneticLocalizer {
         normalize()
     }
 
-    /// 确定的区域观测（读到货架标签、手机贴近蓝牙标签）：区域外的粒子按离区域的距离重罚（上限 capLog），
-    /// 并把一部分最差的粒子撒进区域。已经定到、但当前估计离区域超过 relocateCm：说明定错了，先退回没把握，再多撒一些。
-    /// - distance: 点到区域的距离（区域内为 0）；sample: 在区域里随机取一点
-    /// - Returns: 是否判定为定错并重新定位
+    /// Certain region observation (reading a shelf label, phone right next to a Bluetooth tag): particles outside the region are heavily penalized by distance (capped at capLog),
+    /// and some of the worst particles are spread into the region. If already located but the current estimate is further than relocateCm from the region, the fix was wrong: go back to not confident and spread more.
+    /// - distance: distance from a point to the region (0 inside); sample: a random point in the region
+    /// - Returns: whether it was judged a wrong fix and relocalized
     @discardableResult
     public func applyRegion(distance: (Point2) -> Double, sample: () -> Point2, sigmaCm: Double = 80, capLog: Double = 12,
                             injectFraction: Double = 0.3, relocateCm: Double = 300) -> Bool {
@@ -1363,11 +1363,11 @@ public final class MagneticLocalizer {
         return relocated
     }
 
-    /// 送入一次惯导位移增量（cm，地图系）和这段时间内最新的磁场特征，返回当前估计。
+    /// Feeds one inertial displacement increment (cm, map frame) and the latest field features over that period; returns the current estimate.
     ///
-    /// - Parameter trust: 这一刻磁场读数可信度 0...1（见 `MagneticTrustMonitor`）。
-    ///   可信度低时观测更新的权重按比例缩小，为 0 时这段读数完全不参与；位置预测不受影响。
-    /// - Parameter magneticReadingFresh: false 表示这条读数已经用过或超时，等同于传入 nil。
+    /// - Parameter trust: trust in the field reading at this moment 0...1 (see `MagneticTrustMonitor`).
+    ///   With low trust the observation update weight shrinks proportionally; at 0 the reading does not take part at all; position prediction is unaffected.
+    /// - Parameter magneticReadingFresh: false means the reading was already used or is stale, same as passing nil.
     @discardableResult
     public func step(delta: Point2, feature: MagneticFeature?, trust: Double = 1,
                      lateral: LateralObservation? = nil, magneticReadingFresh: Bool = true,
@@ -1401,13 +1401,13 @@ public final class MagneticLocalizer {
         if dist > 0 && coastDistanceCm != nil { normalize() }
         if dist > 0 {
             var evidenceMotion = meanMotion
-            // 认定的位置跟着粒子的平均位移走
+            // The accepted position follows the particles' mean displacement
             if coastDistanceCm == nil, let c = committed {
                 let p = c + meanMotion
                 if let w = activeWallMotionMap {
                     doorSeekFired = false
                     advanceWallAnchor(w, from: c, toward: p, dist: dist)
-                    // 找门洞挪过去的那段是改发布点，不是走过的路
+                    // The stretch moved to the doorway changed the published point; it was not walked
                     evidenceMotion = doorSeekFired ? .zero : (committed ?? c) - c
                 } else if !config.sustainedClusterEvidence || !hasConverged || isOrdinaryCorrectionClear(from: c, to: p) {
                     committed = p
@@ -1415,14 +1415,14 @@ public final class MagneticLocalizer {
             }
             motionSinceUpdate = motionSinceUpdate + evidenceMotion
             if config.localRecovery && trackingAnchored && coastDistanceCm == nil {
-                // 有把握（且没在走向丢失）时记下可靠位置；否则让它跟着推算走，并累计走过的路
+                // Record the reliable position when confident (and not heading towards loss); otherwise let it follow dead reckoning and accumulate distance walked
                 if hasConverged && lowStreak == 0, let c = committed {
                     lastGoodFix = c
                     sinceGoodCm = 0
                 } else if let g = lastGoodFix {
                     lastGoodFix = g + meanMotion
                     sinceGoodCm += dist
-                    // 走了这么远还没找回：最后的可靠位置本身可能就是错的（起点给错 / 早就锁错），改回全图找
+                    // Walked this far without recovering: the last reliable position itself may be wrong (wrong start / locked wrong long ago); switch to a global search
                     if !hasConverged, let lim = config.localRecoveryGlobalAfterCm, sinceGoodCm >= lim {
                         lastGoodFix = nil
                         sinceGoodCm = 0
@@ -1437,7 +1437,7 @@ public final class MagneticLocalizer {
             }
         }
 
-        // 同一原始读数只能参与一次似然。低可信的新样本可降权打分，但不确认首锁或换簇。
+        // The same raw reading may take part in only one likelihood. Low-trust new samples can be scored with less weight, but cannot confirm a first lock or a cluster switch.
         let observation = feature.flatMap { f in
             magneticReadingFresh && trust.isFinite && trust > 0
                 && f.total.isFinite && f.vertical.isFinite && f.horizontal.isFinite ? f : nil
@@ -1451,7 +1451,7 @@ public final class MagneticLocalizer {
         travelledCm += dist
         if config.correlatedLikelihood != nil { residualDistanceCm += dist }
         sinceFixCm += dist
-        // 两个滤波器在续航期间也用同样的新鲜读数和距离窗口。没图时主滤波器只跳过打分。
+        // Both filters use the same fresh readings and distance window while coasting too. Without a map the main filter only skips scoring.
         let duelFeature = coastDistanceCm == nil ? observation : freshFeature
         if let f = duelFeature {
             let t = min(trust, 1)
@@ -1462,13 +1462,13 @@ public final class MagneticLocalizer {
                 magneticWindowHasFreshEvidence = true
             }
         }
-        // 冷启动时站着不动也要先做一次观测更新：把「全图任何地方」缩小到「磁场长这样的地方」，走起来才有的放矢
+        // At cold start, do one observation update even while standing still: narrow "anywhere on the map" to "places where the field looks like this", so walking has a target
         let firstDue = coldStart && !firstUpdateDone && featureCount >= 3
         let due = travelledCm >= config.updateDistanceCm || firstDue
-        let mainWindowFresh = magneticWindowHasFreshEvidence  // 磁更新后窗口会清空
+        let mainWindowFresh = magneticWindowHasFreshEvidence  // the window is cleared after a magnetic update
         if due && !magneticWindowHasFreshEvidence {
             clearClusterEvidence()
-            // 整窗没有读数时，两边都跳过打分，不能靠下一次对决来识别这次断档。
+            // When the whole window has no readings both sides skip scoring; the next duel must not be relied on to detect this gap.
             if featureCount == 0 { duel = ChallengerDuel() }
         }
         if due, config.lateralWeight > 0, raycaster != nil, latN > 0 {
@@ -1476,7 +1476,7 @@ public final class MagneticLocalizer {
         }
         if due, featureCount > 0 {
             if firstDue { firstUpdateDone = true }
-            // 特征按可信度加权平均；整体似然再乘以平均可信度
+            // Features averaged by trust; the overall likelihood is multiplied by the mean trust
             if trustSum > 1e-6 && (coastDistanceCm == nil || coastHasCoverage) {
                 update(feature: featureSum * (1 / trustSum), trust: trustSum / Double(featureCount))
             } else if coastDistanceCm != nil {
@@ -1580,12 +1580,12 @@ public final class MagneticLocalizer {
         }
         if coastDistanceCm == nil {
             if coastEntryBlocked {
-                // 总里程耗尽时仍在未采房间，不在下一步立刻开启一轮新的续航。
+                // When the total coasting distance is used up while still in an unsurveyed room, do not start a new coasting round on the very next step.
                 if isUnsurveyedCoastRoom(at: p, in: rooms) { return }
                 coastEntryBlocked = false
             }
-            // 单个缺格不能接管跟踪。报告轨迹实际走入基本未采磁的房间才开始续航；
-            // 门口仍在有图的尾部粒子不阻止进入，它们的权重只用于决定何时恢复观测。
+            // A single missing cell cannot take over tracking. Coasting starts only when the reported track actually walks into a room with basically no surveyed field;
+            // tail particles still at the doorway with map data do not prevent entry; their weight only decides when observations resume.
             guard p != start, field.contains(start), field.sample(at: p) == nil,
                   isUnsurveyedCoastRoom(at: p, in: rooms) else { return }
             coastDistanceCm = (p - start).length
@@ -1611,7 +1611,7 @@ public final class MagneticLocalizer {
             coastReportCovered = reportCovered
             let covered = hasMeaningfulMappedWeight()
             if covered != coastHasCoverage {
-                // 不把覆盖恢复前后的读数混成一次更新；比较双方仍使用同一窗口。
+                // Do not mix readings from before and after coverage resumes into one update; both sides of the comparison still use the same window.
                 restartCoastObservationWindow()
                 coastHasCoverage = covered
             }
@@ -1624,7 +1624,7 @@ public final class MagneticLocalizer {
         var returnedToCoverage = false
         if coastReportCovered && hasFreshReading {
             if let first = coastFreshAtCm, coastCoveredCm - first <= 2 * Self.coastReturnCm {
-                // 两次新读数之间至少走一个正常更新间隔；同一位置的高频采样不凑次数。
+                // Walk at least one normal update interval between two new readings; high-rate samples at the same position do not pad the count.
                 returnedToCoverage = coastCoveredCm >= Self.coastReturnCm
                     && coastCoveredCm - first >= config.updateDistanceCm
             } else {
@@ -1633,8 +1633,8 @@ public final class MagneticLocalizer {
         }
         let exhausted = distance >= Self.coastTotalLimitCm
         guard returnedToCoverage || coastOutsideRoomCm >= Self.coastOutsideRoomLimitCm || exhausted else { return }
-        // 覆盖只是恢复跟踪的许可，不是位置观测。保留本拍的惯导锚点；
-        // 不把续航窗口的读数带入下一拍，也不把交接记成磁重锚。
+        // Coverage is only permission to resume tracking, not a position observation. Keep this tick's inertial anchor;
+        // do not carry the coasting window's readings into the next tick, and do not record the handover as a magnetic re-anchor.
         let sigma = coastSigmaCm
         restartCoastObservationWindow()
         clearInertialCoast()
@@ -1647,7 +1647,7 @@ public final class MagneticLocalizer {
     private var coastSigmaCm: Double { (coastDistanceCm ?? 0) * max(0.15, config.reportScaleSigma) }
     private var coastRadiusCm: Double { min(config.clusterRadiusCm, 250, 50 + 2 * coastSigmaCm) }
 
-    /// 预测先验中有地图的权重占比（不是粒子数量，也不要求报告点本身有图）。
+    /// Weight share of the predicted prior that has map data (not particle count, and the reported point itself need not have data).
     private func hasMeaningfulMappedWeight() -> Bool {
         guard let maxLogWeight = logw.max(), maxLogWeight.isFinite else { return false }
         let threshold = Self.coastMaxMappedShare * logw.reduce(0.0) { $0 + exp($1 - maxLogWeight) }
@@ -1670,7 +1670,7 @@ public final class MagneticLocalizer {
             && field.sample(at: candidate.center) != nil
         coastConfirmUpdates = supported ? coastConfirmUpdates + 1 : 0
         guard coastConfirmUpdates >= 2, !stationaryFrozen else { return }
-        // 保留 c 当种子：本拍 estimate() 会得到上面已经检查过的同一个簇中心。
+        // Keep c as the seed: this tick's estimate() will return the same cluster centre checked above.
         lastGoodFix = candidate.center
         sinceGoodCm = 0
         sinceFixCm = 0
@@ -1686,7 +1686,7 @@ public final class MagneticLocalizer {
         latHeadingSin = 0; latHeadingCos = 0; latN = 0
     }
 
-    /// 横向距离观测：每个粒子在自己位置、自己的行进方向上射线投射，与实测的左右距离比较。
+    /// Lateral distance observation: each particle ray-casts from its own position along its own direction of travel and compares with the measured left / right distances.
     private func updateLateral() {
         guard let rc = raycaster else { return }
         let left = latLeftN > 0 ? latLeftSum / Double(latLeftN) : nil
@@ -1702,8 +1702,8 @@ public final class MagneticLocalizer {
                 let sigma = config.lateralSigmaCm + 0.15 * p
                 let d = (m - p) / sigma
                 return t(d * d)
-            case (_?, nil): return -2           // 实测有墙，模型里这个位置前方没墙
-            case (nil, let p?): return p < maxCm * 0.7 ? -1 : 0   // 模型里该有墙，实测没看到（可能被视野挡了，轻罚）
+            case (_?, nil): return -2           // a wall was measured, but the model has no wall ahead at this position
+            case (nil, let p?): return p < maxCm * 0.7 ? -1 : 0   // the model expects a wall that was not seen (maybe out of view; light penalty)
             default: return 0
             }
         }
@@ -1718,7 +1718,7 @@ public final class MagneticLocalizer {
         if lastEffectiveRatio < config.resampleThreshold { resample(to: xs.count) }
     }
 
-    // MARK: 预测
+    // MARK: Prediction
 
     private var meanMotion = Point2.zero
 
@@ -1756,8 +1756,8 @@ public final class MagneticLocalizer {
     }
     private var wallProbe: WallProbe?
     private static let wallProbeRadiusCm = 100.0
-    /// 就地恢复最多再走多远（从探测开始算）。探测期间蓝点停在墙边、人还在走，误差随路程增长：
-    /// 5 m 时办公室已知起点跟踪的错定点（>5 m）全部出在探测期间（7.9%），1.5 m 时 0.5%。
+    /// Maximum further distance for in-place recovery (counted from the start of probing). While probing the blue dot waits at the wall while the person keeps walking, and error grows with distance:
+    /// at 5 m, all wrong fixes (>5 m) in office known-start tracking happened during probing (7.9%); at 1.5 m, 0.5%.
     static let wallProbeLimitCm = 150.0
 
     private var activeWallMotionMap: WalkableMap? {
@@ -1813,15 +1813,15 @@ public final class MagneticLocalizer {
         } else {
             committed = p
         }
-        // 发布点这一步几乎没动（被墙顶住）：沿墙找门洞。用全部粒子的 PDR 意图方向，锚点附近的粒子可能已经走光了。
-        // 沿墙滑开不算前进：只看沿 PDR 意图方向走了多少
+        // The published point barely moved this step (pinned by a wall): look for a doorway along the wall. Use all particles' PDR intent direction; particles near the anchor may already be gone.
+        // Sliding along the wall is not progress: only count distance along the PDR intent direction
         let forwardCm = intendedCourse.length >= 1
             ? ((committed ?? c) - c).dot(intendedCourse * (1 / intendedCourse.length)) : dist
         if config.wallDoorSeek, !externalPriorApplied, forwardCm < 0.35 * dist,
            let q = doorSeekTarget(w, from: c, course: intendedCourse) {
             lastWallMotion?.lateralAttempted = true
             wallObstructedThisStep = true
-            // 顶在同一面墙下的粒子也是同一个沿墙方向的误差：一起平移到门前（路径要通），别的粒子不动
+            // Particles pinned under the same wall share the same along-wall error: shift them together to the door (the path must be clear), leaving other particles alone
             let offset = q - c
             for i in xs.indices {
                 let p = Point2(xs[i], ys[i])
@@ -2097,11 +2097,11 @@ public final class MagneticLocalizer {
             if !blocked && wallRetryMotion.length >= 75 {
                 clearWallRetry()
             } else if wallRetryRemainingCm == 0 {
-                // 局部重试未恢复：允许后台全图搜索再凭新观测竞争，不直接搬走正在报告的粒子。
+                // Local retry did not recover: allow the background global search to compete on new observations, without directly moving the particles being reported.
                 wallRetryExhausted = true
             }
         } else if wallRetryExhausted {
-            // 同一次贴墙只局部重试一次；确实重新走起来后才重新武装。
+            // Only one local retry per wall contact; re-arm only after really walking again.
             wallClearCm = !blocked && meanMotion.length >= 0.35 * dist ? wallClearCm + dist : 0
             if wallClearCm >= 100 { clearWallRetry() }
         } else {
@@ -2109,10 +2109,10 @@ public final class MagneticLocalizer {
             wallBlockedUpdates = blocked ? wallBlockedUpdates + 1 : 0
             if tangentRetry {
                 guard wallBlockedUpdates >= 2, wallBlockedCm >= 50 else { return }
-                // 下一拍仅给有可信切线的受阻粒子试同侧横移，不把迎面撞墙改成随机转身。
+                // Next tick only blocked particles with a trustworthy tangent try a same-side sidestep; a head-on wall hit is not turned into a random about-face.
             } else {
                 guard wallBlockedCm >= 100 else { return }
-                // #98: 只重撒运动参数，位置、权重及当前位置的匹配历史不动。
+                // #98: only respread motion parameters; position, weights and the match history at the current position stay.
                 for i in xs.indices {
                     bias[i] = (rng.uniform() * 2 - 1) * Double.pi
                     scale[i] = min(max(1 + rng.normal() * config.initialScaleSigma, config.scaleRange.lowerBound),
@@ -2125,7 +2125,7 @@ public final class MagneticLocalizer {
         }
     }
 
-    /// 房间约束打开且可走区域带房间图时的房间图
+    /// Room graph when room constraints are on and the walkable area carries one
     private var roomGraph: RoomGraph? { config.roomConstraints ? walkable?.rooms : nil }
 
     private func drawWalkingOffset() -> WalkingDraw {
@@ -2252,7 +2252,7 @@ public final class MagneticLocalizer {
             if hitBounds {
                 nx = min(max(nx, 0), field.widthCm)
                 ny = min(max(ny, 0), field.heightCm)
-                logw[i] -= 2           // 撞墙：扣分
+                logw[i] -= 2           // hit a wall: penalty
             }
             var np = Point2(nx, ny)
             var flankPoint: Point2?
@@ -2309,7 +2309,7 @@ public final class MagneticLocalizer {
             } else if let w = walkable {
                 if !w.isWalkable(np) || !w.isSegmentClear(from: old, to: np) {
                     hitGeometry = true
-                    // 贴墙滑：整步走不过去时先试只走 x、再试只走 y（人沿墙 / 店铺边走，推算的方向偏了一点）
+                    // Wall slide: when the whole step cannot get through, try x only, then y only (people walk along walls / shop fronts; the dead-reckoned direction is a little off)
                     let slide = config.wallSlide
                         ? [Point2(np.x, old.y), Point2(old.x, np.y)].first { $0 != old && w.isWalkable($0) && w.isSegmentClear(from: old, to: $0) }
                         : nil
@@ -2317,17 +2317,17 @@ public final class MagneticLocalizer {
                         np = sp
                         logw[i] += config.wallSlidePenalty
                     } else {
-                        np = old                      // 不能穿货架：原地不动并扣分
+                        np = old                      // cannot pass through shelves: stay put with a penalty
                         blocked = true
                         logw[i] += config.blockedPenalty
                     }
                 } else if let g = roomGraph, g.crossesWithoutDoor(from: old, to: np) {
                     hitGeometry = true
-                    np = old                          // 不经门换房间：当穿墙，原地不动，再多扣一笔
+                    np = old                          // changing rooms without a door: counts as crossing a wall, stay put with an extra penalty
                     blocked = true
                     logw[i] += config.blockedPenalty + config.roomCrossingPenalty
                 } else if useHeading, let ax = w.axisAngle(at: np) {
-                    // 行走方向相对通道轴线的夹角（模 π：沿轴线正反两个方向都可以）
+                    // Angle between walking direction and aisle axis (mod π: both directions along the axis are fine)
                     let walk = atan2(dy, dx)
                     var d = abs(walk - ax).truncatingRemainder(dividingBy: Double.pi)
                     d = min(d, Double.pi - d)
@@ -2374,7 +2374,7 @@ public final class MagneticLocalizer {
         }
     }
 
-    // MARK: 观测更新
+    // MARK: Observation update
 
     private func update(feature f: MagneticFeature, trust: Double = 1) {
         if let parameters = config.correlatedLikelihood {
@@ -2386,15 +2386,15 @@ public final class MagneticLocalizer {
         let floor2 = config.observationSigmaFloorUT * config.observationSigmaFloorUT
         func t(_ d2: Double) -> Double { -(nu + 1) / 2 * log(1 + d2 / nu) }
 
-        // 没有地图数据的粒子：
-        // - 还没收敛（冷启动）时重罚，免得定到没采集过的地方；
-        // - 已经收敛后不奖不罚（给有数据粒子的平均似然），否则路上一个数据空洞就会把整团粒子「赶」回别处有数据的地方
+        // Particles without map data:
+        // - before convergence (cold start), heavily penalized so we do not lock onto unsurveyed places;
+        // - after convergence neither rewarded nor penalized (given the mean likelihood of particles with data); otherwise one data hole on the way would "chase" the whole cloud back to other places with data
         var lls = [Double?](repeating: nil, count: xs.count)
         var sumLL = 0.0, sumW = 0.0
         let a = 1 / max(config.offsetWindowUpdates, 1)
         let poTemp = particleOffsetTemperatureInUse
         if (poTemp != nil) != particleOffsetWasActive {
-            // 开关变了（计步 ↔ 视觉里程计）：粒子偏移从头估；关掉时原来的偏移估计（offsetEst）留着，起伏平均从头攒
+            // The switch changed (steps ↔ visual odometry): particle offsets are estimated from scratch; when turned off, the old offset estimate (offsetEst) stays and undulation averages restart
             off0 = [Double](repeating: .nan, count: xs.count); off1 = off0; off2 = off0
             offP = nil
             if poTemp == nil {
@@ -2405,12 +2405,12 @@ public final class MagneticLocalizer {
             particleOffsetWasActive = poTemp != nil
         }
         let usesEma = (config.offsetInvariant || config.hybridOffset) && poTemp == nil
-        // 读数沿路的平均（原始读数）
+        // Average of readings along the path (raw readings)
         if usesEma {
             if let o = obsEma { obsEma = (o.0 + a * (f.total - o.0), o.1 + a * (f.vertical - o.1), o.2 + a * (f.horizontal - o.2)) }
             else { obsEma = (f.total, f.vertical, f.horizontal) }
         }
-        // 混合模式：没定到 / 丢了 → 按起伏找；刚定到 → 偏移 = 读数平均 − 粒子沿路地图平均（按权重）；之后按绝对值比
+        // Mixed mode: not located / lost → search by undulation; just located → offset = reading mean − particles' map mean along the path (weighted); afterwards compare absolute values
         if config.hybridOffset && poTemp == nil {
             if !hasConverged {
                 offsetEst = nil
@@ -2425,22 +2425,22 @@ public final class MagneticLocalizer {
             }
         }
         if config.adaptiveMagWeight { updateMagWeight(f) }
-        // 携带模式刚重撒（航向偏差重新未知）：虽然还报位置，但证据权重按「找位置」给满，不打跟踪时的折扣，
-        // 不然整圆撒开的航向要走很远才挑得出来
+        // Carry mode just respread (heading offsets unknown again): still reporting a position, but evidence gets full "search" weight without the tracking discount,
+        // otherwise a full-circle heading spread would take very long to resolve
         let reacquiring = lostSuppressRemainingCm > 0 && hasConverged && !coldStartGateActive
         let mw = config.adaptiveMagWeight ? magneticWeight : (hasConverged && !reacquiring ? config.convergedMagWeight : 1)
         let rel = config.hybridOffset ? offsetEst == nil : config.offsetInvariant
         let fAbs = offsetEst.map { f - $0 } ?? f
         let slack2 = config.offsetSlackUT * config.offsetSlackUT
-        // 冷启动收敛门起作用时（只靠地磁找位置）可以用更高的温度：相邻几次读数高度相关，按独立算会过度自信，
-        // 峰的权重比就量不准。再按残差相关长度折算（跟踪档；0 = 原有行为）
+        // While the cold-start convergence gates are active (searching by magnetics alone) a higher temperature can be used: neighbouring readings are highly correlated, treating them as independent is overconfident,
+        // and peak weight ratios would be mismeasured. Then discount by the residual correlation length (tracking profile; 0 = original behaviour)
         let baseTemp = coldStartGateActive && config.coldSearchTemperature > 0 ? config.coldSearchTemperature : config.likelihoodTemperature
-        // 相关长度折算是给稳定跟踪用的（地图误差成片）；携带模式刚重撒时是在几米到几十米外的假设之间挑，
-        // 残差差别大、彼此独立，按「找位置」的强度更新，不然走反的那团粒子要几十米才死
+        // The correlation-length discount is meant for stable tracking (map errors come in patches); right after a carry-mode respread we are choosing between hypotheses metres to tens of metres apart,
+        // whose residuals differ a lot and are independent, so update with "search" strength, otherwise the cloud walking the wrong way would take tens of metres to die
         let corrFactor = reacquiring ? 1 : max(config.magneticCorrelationCm / max(config.updateDistanceCm, 1), 1)
         let temp = baseTemp * corrFactor
         if let poTemp {
-            // 强度全由温度定（标定量的就是「权重 1 / 温度」）：不乘 convergedMagWeight，配置档钉死的权重（Wi-Fi 冷启动档的 0）照乘
+            // Strength is set entirely by the temperature (calibration measures exactly "weight 1 / temperature"): no convergedMagWeight multiplier, but a profile-pinned weight (0 for the Wi-Fi cold-start profile) still applies
             let pw = config.adaptiveMagWeight || config.pinnedConvergedMagWeight != nil ? mw : 1
             particleOffsetLikelihoods(f, weight: pw * trust / poTemp, lls: &lls, sumLL: &sumLL, sumW: &sumW)
         } else {
@@ -2450,7 +2450,7 @@ public final class MagneticLocalizer {
                 let v1 = m.sigma.vertical * m.sigma.vertical + floor2
                 let v2 = m.sigma.horizontal * m.sigma.horizontal + floor2
                 if usesEma {
-                    // 粒子沿自己的路累积地图的平均；新粒子（NaN）从当前值开始
+                    // Particles accumulate the map mean along their own path; new particles (NaN) start at the current value
                     if ema0[i].isNaN { ema0[i] = m.mean.total; ema1[i] = m.mean.vertical; ema2[i] = m.mean.horizontal }
                     else {
                         ema0[i] += a * (m.mean.total - ema0[i]); ema1[i] += a * (m.mean.vertical - ema1[i]); ema2[i] += a * (m.mean.horizontal - ema2[i])
@@ -2478,7 +2478,7 @@ public final class MagneticLocalizer {
             }
         }
         var neutral = sumW > 0 ? sumLL / sumW : 0
-        // 覆盖门：已收敛时按「有数据粒子的权重占比」给地磁打折，大多落在没采过的地方时完全靠推算
+        // Coverage gate: after convergence, discount magnetics by "weight share of particles with data"; when most sit on unsurveyed places, rely entirely on dead reckoning
         var gate = 1.0
         if config.coverageGatedMagWeight && hasConverged {
             var total = 0.0
@@ -2487,12 +2487,12 @@ public final class MagneticLocalizer {
             gate = min(max((share - 0.5) / 0.4, 0), 1)
             neutral *= gate
         }
-        // 局部找回时没有数据的粒子也不罚（和已收敛时一样给平均值）：找回范围本来就只在附近
-        // 没数据的罚分代替的是一次地磁观测，按同一个相关长度折算（不然地磁变软之后它相对重了 corrFactor 倍）。
-        // 撞墙 / 走向这些运动约束不折算：它们是地图的物理约束，不是地磁证据
+        // During local recovery particles without data are not penalized either (given the mean, as after convergence): recovery is only nearby anyway
+        // The no-data penalty stands in for one magnetic observation, so it is discounted by the same correlation length (otherwise it becomes corrFactor times heavier relative to softened magnetics).
+        // Motion constraints such as walls / direction are not discounted: they are physical map constraints, not magnetic evidence
         let missing = (hasConverged || recoveringLocally) ? neutral : (missingDataPenaltyOverride ?? config.missingDataPenalty) / corrFactor
         applyMagneticScores(lls, multiplier: gate, missing: missing)
-        // 混合模式：定到之后慢慢跟踪偏移（读数 − 地图在当前位置的值）
+        // Mixed mode: after locating, track the offset slowly (reading − map value at the current position)
         if poTemp != nil {
             offsetEst = weightedParticleOffset()
         } else if coastDistanceCm == nil, config.hybridOffset, config.offsetWarmupUpdates > 0 {
@@ -2546,8 +2546,8 @@ public final class MagneticLocalizer {
         finishMagneticUpdate()
     }
 
-    /// 比较 E[L | 有读数、预测位置]。运动约束仍然改变相对先验权重，但不能贡献先验总质量的得失；
-    /// 没地图数据时用于跟踪的中性分/惩罚也不是观测，不能凭它在挑战者比较中占便宜。
+    /// Compares E[L | reading, predicted position]. Motion constraints still change the relative prior weights, but cannot contribute gains or losses of total prior mass;
+    /// the neutral score / penalty used for tracking without map data is not an observation either, and cannot give an advantage in the challenger comparison.
     private func applyMagneticScores(_ scores: [Double?], multiplier: Double = 1, missing: Double,
                                      unmappedEvidence: Double? = nil) {
         let wallReanchor = wallProbeMagneticChoice(scores, multiplier: multiplier)
@@ -2589,7 +2589,7 @@ public final class MagneticLocalizer {
     private var intendedCourse = Point2.zero
     private static let doorSeekRadiusCm = 250.0
 
-    /// 见 `MagneticConfig.wallDoorSeek`。返回缺口前的点；没把握（两边都有缺口且粒子不偏向一边、或粒子偏向的那边没缺口）就返回 nil。
+    /// See `MagneticConfig.wallDoorSeek`. Returns the point in front of the gap; nil when unsure (gaps on both sides with no particle preference, or no gap on the side the particles favour).
     private func doorSeekTarget(_ w: WalkableMap, from c: Point2, course: Point2) -> Point2? {
         guard course.length >= 1 else { doorSeekStreak = 0; return nil }
         let contact = w.wallMotionContact(from: c, toward: c + course * (100 / course.length), intended: course)
@@ -2598,7 +2598,7 @@ public final class MagneticLocalizer {
         let u = course * (1 / course.length)
         var inward = Point2(-tangent.y, tangent.x)
         if inward.dot(u) < 0 { inward = inward * -1 }
-        // 转向墙的分量要够（≥ 30°），擦着墙走的交给沿墙滑动
+        // The component turning into the wall must be large enough (≥ 30°); grazing the wall is left to wall sliding
         guard inward.dot(u) >= 0.5 else { doorSeekStreak = 0; return nil }
         doorSeekStreak += 1
         guard doorSeekStreak >= 1 else { return nil }
@@ -2609,13 +2609,13 @@ public final class MagneticLocalizer {
             var d = stepCm
             while d <= radius + 1e-6 {
                 let q = c + tangent * (sign * d)
-                if !wallMotionIsClear(w, from: c, to: q) { break }   // 沿墙走不过去（拐角 / 家具）就不再往这边找
+                if !wallMotionIsClear(w, from: c, to: q) { break }   // cannot get along the wall (corner / furniture): stop searching this way
                 if field.contains(q), wallMotionIsClear(w, from: q, to: q + inward * 120) { found[sign] = q; break }
                 d += stepCm
             }
         }
         guard !found.isEmpty else { return nil }
-        // 粒子在墙的哪一侧（沿墙方向）
+        // Which side of the wall (along it) the particles are on
         let mx = logw.max() ?? 0
         var side: [Double: Double] = [-1: 0, 1: 0]
         var total = 0.0
@@ -2630,15 +2630,15 @@ public final class MagneticLocalizer {
         guard total > 0 else { return nil }
         let pick = found.keys.max { (side[$0] ?? 0) < (side[$1] ?? 0) }!
         let share = (side[pick] ?? 0) / total
-        // 只有一边有缺口：粒子不明显在另一边就去；两边都有：粒子要明显偏向一边
+        // Gap on only one side: go unless particles are clearly on the other side; gaps on both: particles must clearly favour one side
         let need = found.count == 1 ? 0.35 : 0.6
         guard share >= need else { return nil }
         doorSeekStreak = 0
         return found[pick]
     }
 
-    /// 发布点所在房间几乎没有粒子了（≤ 15%），而相邻房间（有门或无墙分界相通）拿到 ≥ 80% 的权重，连续 2 次：
-    /// 说明人已经进了隔壁房间、发布点被墙扣在原地。只在相邻房间之间挪，不做全图重定位。
+    /// The room of the published point has almost no particles left (≤ 15%), while an adjacent room (connected by a door or wall-less boundary) holds ≥ 80% of the weight, twice in a row:
+    /// the person has entered the next room and the published point is held back by the wall. Only moves between adjacent rooms; no global relocalization.
     private func roomFollowIfPosteriorLeft(dist: Double) -> Bool {
         guard config.roomFollowReanchor, hasConverged, dist > 0, coastDistanceCm == nil,
               let w = activeWallMotionMap, let g = w.rooms, g.hasExplicitUnits,
@@ -2649,9 +2649,9 @@ public final class MagneticLocalizer {
         roomFollowStreak += 1
         guard roomFollowStreak >= 2 else { return false }
         let mx = logw.max() ?? 0
-        // 落点只取「发布点卡住以来走过的距离」够得着的那部分粒子：隔壁房间的粒子可能散开好几米，
-        // 整个房间取平均会把点甩过头。够得着的一个都没有时退回整个房间的平均，但离发布点超过 5 m 就不跟：
-        // 那是远处另一团粒子，不是人刚走进的隔壁房间。
+        // The landing point uses only particles reachable within "distance walked since the published point got stuck": particles in the next room may be spread over several metres,
+        // and a whole-room mean would overshoot. With none reachable, fall back to the whole-room mean, but do not follow beyond 5 m from the published point:
+        // that is another distant cloud, not the room just entered.
         let reach = reportedStallCm + dist + Self.roomFollowReachSlackCm
         func centre(within r: Double?) -> (target: Point2, best: Point2?)? {
             var sw = 0.0, sx = 0.0, sy = 0.0
@@ -2810,8 +2810,8 @@ public final class MagneticLocalizer {
         convergedStreak = 0
     }
 
-    /// 稳健偏移估计：定到之后每次更新记一条残差（读数 − 认定位置的地图值），攒够 `offsetWarmupUpdates` 条再给偏移，
-    /// 偏移取最近 `offsetMedianWindow` 条的逐分量中位数。没定到 / 丢了时清空（回到按起伏找）。
+    /// Robust offset estimation: after locating, record one residual per update (reading − map value at the accepted position); give an offset once `offsetWarmupUpdates` accumulate,
+    /// taking the per-component median of the last `offsetMedianWindow`. Cleared when not located / lost (back to searching by undulation).
     private func updateRobustOffset(_ f: MagneticFeature) {
         guard hasConverged else { offsetResiduals.removeAll(); offsetEst = nil; return }
         guard let c = committed ?? lastCenter, let m = field.sample(at: c) else { return }
@@ -2826,17 +2826,17 @@ public final class MagneticLocalizer {
         offsetEst = MagneticFeature(total: med(\.total), vertical: med(\.vertical), horizontal: med(\.horizontal))
     }
 
-    /// 每个粒子自己估偏移（`particleOffsetFilter` / `particleOffsetFromMap`）：残差 r = 读数 − 粒子处地图，新息 ν = r − b̂，
-    /// 似然 t4(ν² / S)（S = P + q + R + 格子方差，三个分量按 featureWeights 加权）× weight（已除温度）；再用 ν 更新 b̂。
-    /// 单个分量的算法和地图标定共用（`ParticleOffsetModel`）。
-    /// 还没有偏移估计的粒子（刚撒 / 注入的）：b̂ 取它自己的残差，这一次给其余粒子的平均似然（对它的偏移还一无所知，不奖不罚）。
-    /// 没有地图数据的粒子 lls 留 nil（由调用方按原规则处理），b̂ 不动。
-    /// 计算量：每个粒子每次更新多 3 次乘加和 3 个 Double 的状态（1500 粒子 = 36 KB），和原来的地图插值相比可以忽略。
+    /// Per-particle offset estimation (`particleOffsetFilter` / `particleOffsetFromMap`): residual r = reading − map at the particle, innovation ν = r − b̂,
+    /// likelihood t4(ν² / S) (S = P + q + R + cell variance, the three components weighted by featureWeights) × weight (temperature already divided); then update b̂ with ν.
+    /// The single-component algorithm is shared with map calibration (`ParticleOffsetModel`).
+    /// Particles without an offset estimate yet (just spread / injected): b̂ takes their own residual, and this time they get the mean likelihood of the others (nothing known about their offset; no reward, no penalty).
+    /// Particles without map data keep lls nil (handled by the caller under the original rules), b̂ unchanged.
+    /// Cost: per particle per update 3 more multiply-adds and 3 Doubles of state (1500 particles = 36 KB), negligible next to map interpolation.
     private func particleOffsetLikelihoods(_ f: MagneticFeature, weight: Double, lls: inout [Double?],
                                            sumLL: inout Double, sumW: inout Double) {
         let w = config.featureWeights
         let r = max(config.particleOffsetWhiteVarUT2, 1e-6)
-        // 随机游走按这次更新实际走过的路折算（更新间隔 ≥ updateDistanceCm）
+        // Random walk scaled by the distance actually walked this update (interval ≥ updateDistanceCm)
         let q = max(config.particleOffsetWalkVarUT2, 0) * max(travelledCm / max(config.updateDistanceCm, 1), 1)
         let prior = offP.map { ($0.0 + q, $0.1 + q, $0.2 + q) }
         let k = weight
@@ -2866,12 +2866,12 @@ public final class MagneticLocalizer {
             sumLL += pw * avg
             sumW += pw
         }
-        // 共用方差：卡尔曼更新（只按 R，不含各粒子的格子方差）；第一次 = R（新粒子的偏移就是它自己的残差）
+        // Shared variance: Kalman update (R only, without per-particle cell variance); first time = R (a new particle's offset is its own residual)
         offP = prior.map { (ParticleOffsetModel.posterior(priorVar: $0.0, whiteVar: r), ParticleOffsetModel.posterior(priorVar: $0.1, whiteVar: r),
                             ParticleOffsetModel.posterior(priorVar: $0.2, whiteVar: r)) } ?? (r, r, r)
     }
 
-    /// 粒子偏移估计的加权平均（每个粒子自己估偏移时；`currentOffset`，以及换回原来的似然时接着用）
+    /// Weighted mean of particle offset estimates (with per-particle offsets; `currentOffset`, and continued when switching back to the original likelihood)
     private func weightedParticleOffset() -> MagneticFeature? {
         let mx = logw.max() ?? 0
         var sw = 0.0, s0 = 0.0, s1 = 0.0, s2 = 0.0
@@ -2882,7 +2882,7 @@ public final class MagneticLocalizer {
         return sw > 0 ? MagneticFeature(total: s0 / sw, vertical: s1 / sw, horizontal: s2 / sw) : nil
     }
 
-    /// 决定认定哪个簇：离当前认定位置近就直接跟；远的另一个簇要连续确认几次才切过去。
+    /// Decides which cluster to accept: follow directly when near the current accepted position; another distant cluster needs several consecutive confirmations before switching.
     private func decideCluster() {
         holdingAgainstFar = false
         let best = cluster(from: nil)
@@ -2900,8 +2900,8 @@ public final class MagneticLocalizer {
             switchStreak = 0
             return
         }
-        // 携带模式刚重撒：位置本来就在重新挑，不走远跳的 15 次确认（那是给稳定跟踪防「长得像」用的），
-        // 但也不每次都跳到最重的簇（两团粒子势均力敌时估计会来回闪）：另一团明显更重才换过去
+        // Carry mode just respread: the position is being re-chosen anyway, so skip the 15 far-jump confirmations (meant to protect stable tracking from look-alikes),
+        // but do not jump to the heaviest cluster every time either (with two evenly matched clouds the estimate would flicker): switch only when the other is clearly heavier
         if lostSuppressRemainingCm > 0 {
             switchStreak = 0
             if best.center.distance(to: c) <= config.jumpGateCm { commitCluster(best.center, from: c); return }
@@ -2920,10 +2920,10 @@ public final class MagneticLocalizer {
             return
         }
         let mine = cluster(from: c)
-        // 跟踪策略：只有新簇离得近才「立刻切」，远处的簇照样要连续确认
+        // Tracking strategy: "switch immediately" only when the new cluster is near; distant clusters still need consecutive confirmation
         let near = !config.keepClusterRequiresNear || best.center.distance(to: c) <= 2 * config.jumpGateCm
         if mine.mass < config.keepClusterMinMass && near {
-            commitCluster(best.center, from: c)      // 原来的簇已经快没了，不再坚持
+            commitCluster(best.center, from: c)      // the original cluster is almost gone; stop holding on
             switchStreak = 0
             return
         }
@@ -2934,7 +2934,7 @@ public final class MagneticLocalizer {
         } else {
             stepPublication?.clusterGate = .confirmation
             committed = mine.center
-            // 原来的簇已经很轻、远处的簇还在确认：这几次不算「走向丢失」，否则判丢后估计直接取远处的簇，绕过确认
+            // The original cluster is already light and a distant one is being confirmed: these updates do not count as "heading towards loss", otherwise after declaring loss the estimate would take the distant cluster directly, bypassing confirmation
             if config.keepClusterRequiresNear && mine.mass < config.keepClusterMinMass { holdingAgainstFar = true }
         }
     }
@@ -2988,7 +2988,7 @@ public final class MagneticLocalizer {
             stepPublication?.clusterGate = rejection
             switchEvidence = ClusterEvidence()
         } else {
-            // 走廊无墙不等于磁场能区分位置。超过近距门槛的切换即使旧簇很弱，也走完整的确认窗口。
+            // A wall-less corridor does not mean the field can distinguish positions. A switch beyond the near threshold goes through the full confirmation window even when the old cluster is weak.
             if switchEvidence.confirm(best.center, motion: motionSinceUpdate, pathCm: pathSinceResetCm,
                                       updates: max(4, config.jumpConfirmUpdates), minPathCm: 150) {
                 commitCluster(best.center, from: previous)
@@ -2997,8 +2997,8 @@ public final class MagneticLocalizer {
             }
             stepPublication?.clusterGate = .confirmation
         }
-        // 暂不切到远簇，也可以用原锚点附近的后验做小幅校正。只推算而不重新居中，会让锚点
-        // 逐步偏离粒子云，固定半径算出的置信度便可能误触判丢。校正不能越过近距门槛或穿墙。
+        // Without switching to the distant cluster yet, a small correction from the posterior near the original anchor is allowed. Only dead reckoning without recentring would let the anchor
+        // drift away from the particle cloud, and confidence computed with a fixed radius could then trigger loss by mistake. The correction may not cross the near threshold or a wall.
         let local = cluster(from: c)
         let localConfidence = local.mass * (1 - local.unc / config.confidenceScaleCm)
         if max(c.distance(to: local.center), previous.distance(to: local.center)) <= threshold,
@@ -3008,17 +3008,17 @@ public final class MagneticLocalizer {
             committed = local.center
             return
         }
-        // 没有符合条件的本地校正时，避免「旧簇太轻 → 判丢 → 同一远簇回捕」绕过远跳门。
-        // #100 的独立挑战者仍在比较同段读数，可以纠正真的错锁。
+        // Without an eligible local correction, avoid "old cluster too light → loss → recapture of the same distant cluster" bypassing the far-jump gate.
+        // #100's independent challenger still compares the same readings and can correct a real wrong lock.
         holdingAgainstFar = mine.mass < config.keepClusterMinMass && best.mass > 0.4
     }
 
-    /// 收敛与丢失：
-    /// - 没收敛：连续几次更新都落在一个小簇里就算收敛，冷启动时同时把粒子数缩到 `particleCount`；
-    /// - 已收敛：置信度持续很低（走进没采过的地方、磁场对不上）就算丢失，`converged` 变回 false。
+    /// Convergence and loss:
+    /// - not converged: several consecutive updates in one small cluster count as convergence; at cold start the particle count shrinks to `particleCount` at the same time;
+    /// - converged: persistently very low confidence (walking somewhere unsurveyed, field mismatch) counts as loss, and `converged` goes back to false.
     private func checkConvergence() {
         let e = estimate(reportingUncertainty: false)
-        // 簇中心应当按实际走的方向和距离移动；凑巧在别处匹配上的「簇」会忽东忽西，不算
+        // The cluster centre should move with the actual walking direction and distance; a "cluster" matching elsewhere by chance jumps around and does not count
         let evidenceMotion = motionSinceUpdate
         let consistent = lastCenter.map { ($0 + evidenceMotion).distance(to: e.position) <= 100 } ?? false
         lastCenter = e.position
@@ -3043,10 +3043,10 @@ public final class MagneticLocalizer {
             convergedStreak = pass ? convergedStreak + 1 : 0
             var sustained = true
             if config.sustainedClusterEvidence && coldStart && !externalPriorApplied {
-                // 首锁和失锁后的局部找回都要重新确认。已锁定的无图惯导续航不走这里。
-                // 两边都能走的粒子求平均后可能在墙内。全图有观测也不能替代候选位置上的覆盖。
-                // 从首个合格更新开始，再走 1 m，至少三个新鲜磁观测窗口。
-                // 第一拍还没有上一簇时可启动计数；随后必须跟上同一个移动假设。
+                // First lock and local recovery after loss both need reconfirmation. Locked map-less inertial coasting does not go through here.
+                // The mean of particles walkable on both sides may lie inside a wall. Observations elsewhere on the map cannot replace coverage at the candidate position.
+                // From the first qualifying update, walk 1 m more with at least three fresh magnetic observation windows.
+                // The first tick has no previous cluster and may start counting; afterwards it must keep following the same moving hypothesis.
                 if gatePasses, magneticWindowHasFreshEvidence, lastMappedWeight > 0,
                    walkable?.isWalkable(e.position) != false, field.sample(at: e.position) != nil,
                    (!usesColdSequence || pass), coldWinnerBeatsDistantAlternative(at: e.position) {
@@ -3077,15 +3077,15 @@ public final class MagneticLocalizer {
         let pinnedByWall = !externalPriorApplied && coastDistanceCm == nil && wallAnchorBlockedThisStep
             && (reportedStallStart ?? lastTrackedPosition ?? e.position).distance(to: e.position) < 30
         if wallProbe != nil || pinnedByWall || tryingWallLocally { lowStreak = 0; return }
-        if holdingAgainstFar { return }       // 远跳确认期间：丢失计数不动（远跳要么确认、要么原来的簇恢复）
-        if lostSuppressRemainingCm > 0 { lowStreak = 0; return }   // 携带模式刚重撒：航向整圆撒开后置信度必然先掉，不算丢
+        if holdingAgainstFar { return }       // confirming a far jump: loss counter frozen (either the jump is confirmed or the original cluster recovers)
+        if lostSuppressRemainingCm > 0 { lowStreak = 0; return }   // carry mode just respread: confidence necessarily drops after a full-circle spread; not a loss
         let bad = e.confidence < effectiveLostConfidence || unc > config.lostUncertaintyCm
         lowStreak = bad ? lowStreak + 1 : 0
         if lowStreak >= config.lostUpdates { loseTrack() }
     }
 
-    /// 远簇中心默认相隔至少 5 m（且不小于两个簇半径）。整个远簇的权重不可能超过
-    /// 分界线外的总权重；用此上界可覆盖多个远簇及跨格簇，不会漏掉分散的第二峰。
+    /// Distant cluster centres are at least 5 m apart by default (and no less than two cluster radii). A whole distant cluster's weight cannot exceed
+    /// the total weight beyond the boundary; this upper bound covers several distant clusters and clusters spanning cells, without missing a scattered second peak.
     private func coldWinnerBeatsDistantAlternative(at center: Point2) -> Bool {
         guard let mx = logw.max(), mx.isFinite else { return false }
         let radius = config.clusterRadiusCm
@@ -3101,8 +3101,8 @@ public final class MagneticLocalizer {
         return winner > 0 && winner >= 1.5 * alternatives
     }
 
-    /// 首锁前的唯一性 + 残差检查（`coldLockAlternativeRatio` / `coldLockMaxBiasUT`）。2026-12-07 办公室实测：
-    /// 走 3～5 m 就锁，另外几处同样对得上（或者读数比地图里任何地方都强）也锁了，起点整体偏几米。
+    /// Uniqueness + residual check before first lock (`coldLockAlternativeRatio` / `coldLockMaxBiasUT`). 2026-12-07 office test:
+    /// it locked after 3–5 m while several other places matched just as well (or readings were stronger than anywhere on the map), and the start was off by several metres.
     func coldLockFitPasses(at center: Point2) -> Bool {
         let ratioGate = config.coldLockAlternativeRatio > 0
         let biasGate = config.coldLockMaxBiasUT > 0 && residuals.count == xs.count
@@ -3116,7 +3116,7 @@ public final class MagneticLocalizer {
         return true
     }
 
-    /// 簇半径内的权重、`coldLockAlternativeSeparationCm` 以外的权重，以及簇内按权重平均的整体偏移估计（没有相关残差时为 0）
+    /// Weight within the cluster radius, weight beyond `coldLockAlternativeSeparationCm`, and the weighted mean overall offset estimate within the cluster (0 without correlated residuals)
     func coldLockSupport(at center: Point2) -> (winner: Double, alternatives: Double, biasVertical: Double, biasHorizontal: Double) {
         guard let mx = logw.max(), mx.isFinite else { return (0, 0, 0, 0) }
         let radius = config.clusterRadiusCm
@@ -3136,8 +3136,8 @@ public final class MagneticLocalizer {
         return (winner, alternatives, winner > 0 ? sv / winner : 0, winner > 0 ? sh / winner : 0)
     }
 
-    /// 冷启动收敛门（只在 `coldStartGateActive` 时调用）：走够了路、粒子不是少数几个撑着、
-    /// 最重的簇明显压过远处的第二个簇。
+    /// Cold-start convergence gates (called only when `coldStartGateActive`): walked far enough, not held up by a handful of particles,
+    /// and the heaviest cluster clearly beats the second cluster far away.
     private func coldGatePasses(_ e: MagneticEstimate) -> Bool {
         if searchPathCm < config.coldMinPathCm { return false }
         if lastEffectiveRatio < config.coldMinEffectiveRatio { return false }
@@ -3149,7 +3149,7 @@ public final class MagneticLocalizer {
         return true
     }
 
-    /// 离 `c` 超过 separationCm 的最重的 2 m 方块为种子做均值漂移，返回那个簇的权重占比（没有返回 0）。
+    /// Mean shift seeded from the heaviest 2 m square more than separationCm from `c`; returns that cluster's weight share (0 if none).
     func secondModeMass(awayFrom c: Point2, separationCm: Double) -> Double {
         let n = xs.count
         let mx = logw.max() ?? 0
@@ -3162,7 +3162,7 @@ public final class MagneticLocalizer {
             sumX[k, default: 0] += w * xs[i]
             sumY[k, default: 0] += w * ys[i]
         }
-        // 按权重从大到小，取第一个中心离 c 够远的方块（权重相同时按键排序，结果不依赖字典顺序）
+        // In descending weight, take the first square whose centre is far enough from c (ties broken by key, so the result does not depend on dictionary order)
         let order = mass.sorted { $0.value != $1.value ? $0.value > $1.value : $0.key < $1.key }
         for (k, m) in order where m > 0 {
             let p = Point2(sumX[k]! / m, sumY[k]! / m)
@@ -3171,7 +3171,7 @@ public final class MagneticLocalizer {
         return 0
     }
 
-    /// 自己判定丢了（置信度持续低）：退回没把握的状态；已知起点开始时保留最后一次可靠位置做局部找回。
+    /// Lost by itself (persistently low confidence): back to not confident; when started from a known start, keep the last reliable position for local recovery.
     func loseTrack() {
         stepPublication?.comparedBest = nil
         clearWallStall()
@@ -3190,10 +3190,10 @@ public final class MagneticLocalizer {
         if config.coldSequenceValidation && !recoveringLocally { resetGlobalSequenceSearch() }
     }
 
-    /// 测试用：每个粒子的航向偏差（rad）。
+    /// For tests: each particle's heading offset (rad).
     func headingBiasesForTesting() -> [Double] { bias }
 
-    /// 测试用：把权重最低的一部分粒子挪到 `center` 附近（航向偏差、步长比例不变），模拟远处长出一个簇。
+    /// For tests: move the lowest-weight share of particles near `center` (heading offsets and step scales unchanged), simulating a cluster growing far away.
     func moveParticlesForTesting(fraction: Double, to center: Point2, spreadCm: Double) {
         let m = Int(Double(xs.count) * min(max(fraction, 0), 1))
         let order = logw.indices.sorted { logw[$0] < logw[$1] }
@@ -3203,7 +3203,7 @@ public final class MagneticLocalizer {
         }
     }
 
-    /// 模拟之前已经锁错，而不是让普通换簇门把正确锚点搬到错簇。
+    /// Simulates an earlier wrong lock, rather than letting the ordinary cluster switch gate move the correct anchor to the wrong cluster.
     func simulateWrongLockForTesting(at center: Point2, spreadCm: Double) {
         moveParticlesForTesting(fraction: 1, to: center, spreadCm: spreadCm)
         committed = center
@@ -3212,7 +3212,7 @@ public final class MagneticLocalizer {
         lastGoodFix = center
     }
 
-    /// 以确定性的粒子后验测试证据门（不改锚点、收敛标志或累计证据）。
+    /// Tests the evidence gate with a deterministic particle posterior (without changing the anchor, convergence flag or accumulated evidence).
     func setParticleCloudForTesting(_ point: (Int) -> Point2) {
         let uniformWeight = -log(Double(xs.count))
         for i in xs.indices {
@@ -3223,22 +3223,22 @@ public final class MagneticLocalizer {
         }
     }
 
-    /// 累计丢失过几次。
+    /// Cumulative number of losses.
     public private(set) var lostCount = 0
 
-    // MARK: 冷启动挑战者（见 `MagneticConfig.coldChallenger`）
+    // MARK: Cold-start challenger (see `MagneticConfig.coldChallenger`)
 
-    /// 后台的冷启动搜索（只在打开了 coldChallenger、只靠地磁冷启动定到之后才有）
+    /// Background cold-start search (only with coldChallenger on, after a magnetics-only cold start located)
     private var challenger: MagneticLocalizer?
 
     struct ChallengerDuel {
         private(set) var updates = 0
         private(set) var logRatio = 0.0
         private var bestGain = 0.0
-        /// 连续为正的窗口：至少要有多个一致的窗口支持，不能靠单个很有利的窗口接管
+        /// Consecutive positive windows: several consistent windows must support it; a single very favourable window cannot take over
         private var positiveWindows = 0
         private var streakSum = 0.0, streakMax = 0.0
-        /// 上一次记录时的候选点和主滤波器走过的路程：另一个远峰不能继承已有的胜窗
+        /// Candidate point and main-filter distance at the last record: another distant peak cannot inherit existing winning windows
         var lastCandidate: Point2?
         var lastPathCm = 0.0
 
@@ -3261,25 +3261,25 @@ public final class MagneticLocalizer {
         }
 
         func supportsRelocation(threshold: Double, corroborate: Bool) -> Bool {
-            // 至少 3 个连续为正的窗口，并且去掉其中最好的一窗后仍过门限
+            // At least 3 consecutive positive windows, still past the threshold after removing the best one
             return positiveWindows >= 3 && streakSum - streakMax >= threshold
                 && logRatio - (corroborate ? bestGain : 0) >= threshold
         }
     }
     private var duel = ChallengerDuel()
-    /// 挑战者的随机种子（不动主滤波器自己的随机数序列：没换过时和不开挑战者的结果一样）
+    /// Challenger random seed (the main filter's own random sequence is untouched: without a switch the result equals running without the challenger)
     private var challengerSeed: UInt64 = 0
-    /// 换成挑战者的次数 / 比过证据的轮数（诊断、测试）
+    /// Number of switches to the challenger / evidence comparison rounds (diagnostics, tests)
     public private(set) var challengerSwaps = 0
     public private(set) var challengerDuels = 0
-    /// 挑战者正在后台搜
+    /// The challenger is searching in the background
     public var challengerActive: Bool { challenger != nil }
     /// Latest mapped magnetic log evidence, or the correlated prior prediction in a map hole.
     /// With neither, the value is negative infinity.
     public private(set) var lastLogEvidence = -Double.infinity
     private var lastMappedWeight = 0.0
 
-    /// 跳到远处至少要有一片可达的磁场网格支撑，单个孤立格或隔墙的格子不算。
+    /// A distant jump needs at least one patch of reachable field grid behind it; a single isolated cell or cells behind a wall do not count.
     func hasRelocationCoverage(at p: Point2) -> Bool {
         guard field.sample(at: p) != nil else { return false }
         if let w = walkable, !w.isWalkable(p) { return false }
@@ -3302,14 +3302,14 @@ public final class MagneticLocalizer {
         return mapped >= 3 && 2 * mapped >= reachable
     }
 
-    /// 挑战者该不该跑：冷启动、已定到、没用过外部位置先验
+    /// Whether the challenger should run: cold start, located, no external position prior used
     private var challengerEligible: Bool {
         config.coldChallenger && coldStart && !startedFromPrior && hasConverged && !externalPriorApplied
     }
 
-    /// 从零开始一轮后台搜索。观测更新的节拍对齐主滤波器（走过的路、攒的特征照抄），两边在同一时刻、同一段读数上更新
+    /// Starts a background search round from scratch. The observation update cadence follows the main filter (distance walked and accumulated features copied), so both update at the same moment on the same readings
     private func spawnChallenger() {
-        // 挑战者一直用冷启动档（跟踪策略不改似然，换位比证据时两边是同一套似然）
+        // The challenger always uses the cold-start profile (the tracking strategy does not change the likelihood; comparing evidence for a switch needs the same likelihood on both sides)
         var c = coldProfile ?? config
         c.trackingAfterColdConvergence = false
         c.inertialCoast = false
@@ -3329,7 +3329,7 @@ public final class MagneticLocalizer {
         c.wallFlankProposals = false
         c.wallSupportedLaneMotion = false
         c.wallClearancePrior = false
-        c.sustainedClusterEvidence = false     // 保持 #100 后台挑战者自己的搜索、竞争和纠错门不变
+        c.sustainedClusterEvidence = false     // keep #100's background challenger search, competition and correction gates unchanged
         if let n = config.coldChallengerParticleCount { c.coldStartParticleCount = n }
         challengerSeed &+= 0x9E37_79B9_7F4A_7C15
         let ch = challenger ?? MagneticLocalizer(field: field, walkable: walkable, config: c, seed: challengerSeed)
@@ -3346,7 +3346,7 @@ public final class MagneticLocalizer {
         duel = ChallengerDuel()
     }
 
-    /// 主滤波器这一步之后：挑战者走同一步；定到了就在同一段观测上和主滤波器比证据
+    /// After each main filter step: the challenger takes the same step; once located it compares evidence with the main filter on the same observations
     private func runChallenger(delta: Point2, feature: MagneticFeature?, trust: Double, mainUpdated: Bool,
                                mainWindowFresh: Bool, walkingDirection: WalkingDirectionMotion?) {
         guard challengerEligible else {
@@ -3366,20 +3366,20 @@ public final class MagneticLocalizer {
         stepPublication?.comparedChallenger = candidate
         if candidate.distance(to: estimate(reportingUncertainty: false).position) <= config.coldChallengerSeparationCm {
             stepPublication?.challengerGate = .near
-            spawnChallenger()           // 印证了主滤波器：重新从零搜
+            spawnChallenger()           // corroborated the main filter: search again from scratch
             return
         }
         guard mainUpdated, ch.updateCount != cu else {
             stepPublication?.challengerGate = .window
             if coastDistanceCm != nil && ch.updateCount != cu {
-                // 主滤波器没图就没有可比证据，不能自动判负；保留挑战者已经搜到的位置。
+                // Without a map the main filter has no comparable evidence and cannot lose automatically; keep the position the challenger already found.
                 duel = ChallengerDuel()
             }
             return
         }
         let corroborate = config.corroborateC1Challenger && config.correlatedLikelihood != nil
         let comparable = lastMappedWeight > 0 && ch.lastMappedWeight >= 0.5 && (!corroborate || mainWindowFresh)
-        // 远处另一个峰不能继承已有的胜窗（只有连续指向同一片区域的窗口才累计）
+        // Another distant peak cannot inherit existing winning windows (only windows consistently pointing at the same area accumulate)
         if let last = duel.lastCandidate, last.distance(to: candidate) > 100 + pathSinceResetCm - duel.lastPathCm {
             duel = ChallengerDuel()
         }
@@ -3392,7 +3392,7 @@ public final class MagneticLocalizer {
         if duel.updates == 1 { challengerDuels += 1 }
         let supported = duel.supportsRelocation(threshold: config.coldChallengerLogBayesFactor, corroborate: corroborate)
         if supported && !stationaryFrozen {
-            // 接管前检查：从上一个发布点到候选的线段必须是合法路径（不穿墙、不跨无门的房间）
+            // Check before taking over: the segment from the last published point to the candidate must be a legal path (no walls, no room changes without a door)
             guard hasRelocationCoverage(at: candidate) else {
                 stepPublication?.challengerGate = .coverage
                 spawnChallenger()
@@ -3415,7 +3415,7 @@ public final class MagneticLocalizer {
         }
     }
 
-    /// 换成挑战者的粒子和匹配状态（仍是「冷启动后已定到」；携带模式、静止冻结、找回这些主滤波器自己的状态不动）
+    /// Switches to the challenger's particles and matching state (still "located after cold start"; main-filter state such as carry mode, stationary freeze and recovery stays)
     private func adopt(_ o: MagneticLocalizer, candidate: Point2) {
         clearWallStall()
         clearInertialCoast()
@@ -3433,7 +3433,7 @@ public final class MagneticLocalizer {
         obsEma = o.obsEma
         offsetEst = o.offsetEst
         offsetResiduals = o.offsetResiduals
-        // 需要固定发布锚点时，用的正是通过 #100 覆盖检验的候选点。
+        // When a fixed published anchor is needed, use exactly the candidate that passed #100's coverage check.
         committed = config.sustainedClusterEvidence ? candidate : o.committed
         lastCenter = o.lastCenter
         motionSinceUpdate = o.motionSinceUpdate
@@ -3447,7 +3447,7 @@ public final class MagneticLocalizer {
         if trackingAfterCold { lastGoodFix = committed; sinceGoodCm = 0 }
     }
 
-    /// 冷启动定到：打开跟踪策略（见 `MagneticConfig.applyTrackingStrategy`），从这里开始记最后可靠位置
+    /// Cold start located: enable the tracking strategy (see `MagneticConfig.applyTrackingStrategy`) and start recording the last reliable position from here
     private func enterTrackingProfile() {
         coldProfile = config
         config.applyTrackingStrategy()
@@ -3456,7 +3456,7 @@ public final class MagneticLocalizer {
         sinceGoodCm = 0
     }
 
-    /// 回到全图找：换回冷启动档（没换过时什么都不做）
+    /// Back to global search: switch back to the cold-start profile (does nothing if never switched)
     private func leaveTrackingProfile() {
         guard trackingAfterCold, let cold = coldProfile else { return }
         config = cold
@@ -3464,18 +3464,18 @@ public final class MagneticLocalizer {
         trackingAfterCold = false
     }
 
-    /// 减去最大值再归一到 Σw = 1（对数域），防止下溢。
-    /// 按场景算地磁权重（每 5 次观测更新一次）。找位置时用下面四项相乘，已经定到时基本全给（见函数末尾）：
-    /// - 磁场图密度：粒子加权中心 4 m 内有数据的格子比例（< 20% 几乎不用地磁，≥ 70% 全用）；
-    /// - 走过的路：冷启动后走得越长，磁场序列越有区分度（< 5 m 只给一半，20 m 后全给）；
-    /// - 磁场起伏：最近约 20 次读数 |B| 的标准差（< 1 µT 很平、匹配不出东西 → 打折）；
-    /// - 标签一致：当前位置落在几成强标签范围里（≤ 30% 只给三成）。
+    /// Subtract the maximum and normalize to Σw = 1 (log domain), avoiding underflow.
+    /// Magnetic weight by situation (updated every 5 observations). While searching, the four factors below are multiplied; once located it is nearly all given (see the end of the function):
+    /// - field map density: share of cells with data within 4 m of the particle weighted centre (< 20% hardly uses magnetics, ≥ 70% fully);
+    /// - distance walked: the longer since cold start, the more distinctive the field sequence (< 5 m gives half, full after 20 m);
+    /// - field undulation: std dev of |B| over the last ~20 readings (< 1 µT is flat and matches nothing → discounted);
+    /// - tag agreement: fraction of strong tags whose ranges contain the current position (≤ 30% gives only 30%).
     private func updateMagWeight(_ f: MagneticFeature) {
         recentTotals.append(f.total)
         if recentTotals.count > 20 { recentTotals.removeFirst(recentTotals.count - 20) }
         weightUpdates += 1
         guard weightUpdates % 5 == 0 || magneticWeight == 1 && weightUpdates < 5 else { return }
-        // 加权中心
+        // Weighted centre
         let mx = logw.max() ?? 0
         var sw = 0.0, cx = 0.0, cy = 0.0
         for i in xs.indices { let w = exp(logw[i] - mx); sw += w; cx += w * xs[i]; cy += w * ys[i] }
@@ -3501,15 +3501,15 @@ public final class MagneticLocalizer {
         let fAgree = externalAgreement.map { min(max(($0 - 0.3) / 0.4, 0), 1) * 0.7 + 0.3 } ?? 1
         magWeightFactors = (fCov, fPath, fInfo, fAgree)
         if hasConverged {
-            // 已经定到（跟踪）：地磁跟踪很准（实测 0.7～1.1 m），全权给地磁；只有和标签明显对不上才打折
+            // Already located (tracking): magnetic tracking is accurate (measured 0.7–1.1 m), give magnetics full weight; discount only on clear disagreement with tags
             magneticWeight = max(0.5, fAgree)
         } else {
-            // 找位置（冷启动 / 丢了）：地磁容易被长得像的地方带偏，按场景打折，让标签 / 通道 / 运动先把范围定下来
+            // Searching (cold start / lost): magnetics are easily misled by look-alikes; discount by situation and let tags / aisles / motion narrow the range first
             magneticWeight = max(config.magWeightFloor, fCov * fPath * fInfo * fAgree)
         }
     }
 
-    /// 返回归一化前的 log Σ w（上次归一化之后各项似然 / 扣分的对数证据）；权重全是 −∞ 时返回 −∞
+    /// Returns log Σ w before normalization (log evidence of likelihoods / penalties since the last normalization); −∞ when all weights are −∞
     @discardableResult
     private func normalize() -> Double {
         guard let mx = logw.max(), mx.isFinite else {
@@ -3529,7 +3529,7 @@ public final class MagneticLocalizer {
         return s2 > 0 ? 1 / s2 : 0
     }
 
-    /// 系统重采样到 m 个粒子 + 位置抖动 + 少量随机粒子（跟丢后能重新找回）。
+    /// Systematic resampling to m particles + position jitter + a few random particles (to recover after losing track).
     private func resample(to m: Int) {
         let n = xs.count
         var cum = [Double](repeating: 0, count: n)
@@ -3540,8 +3540,8 @@ public final class MagneticLocalizer {
         var nx = [Double](repeating: 0, count: m), ny = nx, nb = nx, ns = nx
         var e0 = [Double](repeating: .nan, count: m), e1 = e0, e2 = e0
         var o0 = e0, o1 = e0, o2 = e0
-        var src = [Int](repeating: 0, count: m)  // 每个新粒子的重采样来源下标；注入粒子为 -1
-        var anchor = [Point2?](repeating: nil, count: m)  // 注入粒子的可走锚点
+        var src = [Int](repeating: 0, count: m)  // resampling source index of each new particle; -1 for injected particles
+        var anchor = [Point2?](repeating: nil, count: m)  // walkable anchor of injected particles
         var j = 0
         for i in 0..<m {
             while j < n - 1 && cum[j] < u { j += 1 }
@@ -3556,7 +3556,7 @@ public final class MagneticLocalizer {
         }
         let inject = coastDistanceCm == nil
             ? Int(Double(m) * (hasConverged ? config.randomInjectionConverged : config.randomInjection)) : 0
-        // 局部找回：注入粒子只撒在最后一次可靠位置附近的圆里，不在全图找
+        // Local recovery: injected particles go only into the circle around the last reliable position, not across the map
         let localCenter = localRecoveryCenter, localR = localRecoveryRadiusCm ?? 0
         for k in 0..<inject {
             let i = m - 1 - k
@@ -3564,7 +3564,7 @@ public final class MagneticLocalizer {
             if let c = localCenter {
                 let ang = rng.uniform() * 2 * Double.pi, r = localR * rng.uniform().squareRoot()
                 let q = Point2(c.x + cos(ang) * r, c.y + sin(ang) * r)
-                // 锚点只在落到不可走区域时才用：最近的可走点，找不到就退回中心
+                // The anchor is only used when landing in a non-walkable area: nearest walkable point, otherwise back to the centre
                 let off = walkable.map { !$0.isWalkable(q) } ?? false
                 pa = (q, off ? (walkable?.nearestWalkable(to: q, radiusCm: 300) ?? c) : c)
             } else {
@@ -3587,15 +3587,15 @@ public final class MagneticLocalizer {
             var p = Point2(min(max(nx[i], 0), field.widthCm), min(max(ny[i], 0), field.heightCm))
             if let w = walkable, !w.isWalkable(p) {
                 if src[i] >= 0 {
-                    // 抖动后落到不可走区域：退回它的重采样来源粒子的位置（不是旧数组里同下标的无关粒子）
+                    // Landed in a non-walkable area after jitter: revert to its resampling source particle's position (not an unrelated particle at the same index in the old array)
                     p = Point2(xs[src[i]], ys[src[i]])
                 } else {
-                    // 注入粒子的格内偏移落到通道外：退回选中的格子中心（或最近的可走点），
-                    // 绝不退回重采样来源，否则会被拉进已收敛（可能锁错）的簇里
+                    // An injected particle's in-cell offset fell outside the aisles: revert to the chosen cell centre (or nearest walkable point),
+                    // never to a resampling source, which would pull it into the converged (possibly wrongly locked) cluster
                     p = anchor[i] ?? w.nearestWalkable(to: p, radiusCm: 300) ?? p
                 }
             }
-            // 抖动跨了房间（没经过门）：同样退回来源粒子
+            // Jitter crossed rooms (without a door): likewise revert to the source particle
             if src[i] >= 0 {
                 let source = Point2(xs[src[i]], ys[src[i]])
                 let clear = wallMotion.map { $0.wallMotionIsClear(from: source, to: p) }
@@ -3620,9 +3620,9 @@ public final class MagneticLocalizer {
         logw = [Double](repeating: -log(Double(m)), count: m)
     }
 
-    // MARK: 估计
+    // MARK: Estimation
 
-    /// 从 `seed` 开始（nil = 从权重总和最大的 2 m 方块开始）做均值漂移，返回簇中心、权重占比、1σ 不确定度。
+    /// Mean shift from `seed` (nil = from the 2 m square with the largest total weight); returns cluster centre, weight share, 1σ uncertainty.
     private func cluster(from seed: Point2?, refine: Bool = true) -> (center: Point2, mass: Double, unc: Double) {
         let n = xs.count
         let mx = logw.max() ?? 0
@@ -3634,7 +3634,7 @@ public final class MagneticLocalizer {
         if let s = seed {
             cx = s.x; cy = s.y
         } else {
-            // 不从「单个最重粒子」开始：权重很平的时候，单个最重粒子可能是刚注入的随机粒子，估计会满图跳
+            // Do not start from "the single heaviest particle": with flat weights it may be a freshly injected random particle, making the estimate jump around the map
             var mass: [Int: Double] = [:], sumX: [Int: Double] = [:], sumY: [Int: Double] = [:]
             let bin = 200.0
             for i in 0..<n {
@@ -3708,10 +3708,10 @@ public final class MagneticLocalizer {
         return e
     }
 
-    /// reportingUncertainty = false：内部只要位置 / 簇内散布（收敛判定、挑战者比较、房间兜底），不多扫一遍粒子算报的不确定度
+    /// reportingUncertainty = false: internally only position / in-cluster spread is needed (convergence, challenger comparison, room fallback), skipping the extra pass over particles for the reported uncertainty
     func estimate(reportingUncertainty: Bool) -> MagneticEstimate {
         let seed = hasConverged ? committed : nil
-        // 不再在发布时悄悄移动锚点：大修正只能走 decideSustainedCluster 或独立的重定位分支。
+        // The anchor is no longer moved quietly at publish time: large corrections can only go through decideSustainedCluster or the separate relocalization branch.
         let c = cluster(from: seed, refine: !config.sustainedClusterEvidence || seed == nil)
         let coast = coastDistanceCm
         let p: Point2
@@ -3728,13 +3728,13 @@ public final class MagneticLocalizer {
             p = c.center
         }
         var conf = max(0, min(1, c.mass * (1 - c.unc / config.confidenceScaleCm)))
-        // 估计点本身落在没有磁场数据的地方：地磁说了不算，置信度归零
-        // （跟踪配置档关掉：没采过的地方本来就该纯推算，不算丢）
+        // The estimate itself falls where there is no field data: magnetics have no say, confidence zeroed
+        // (off in the tracking profile: unsurveyed places should be pure dead reckoning, not a loss)
         if let coast { conf *= exp(-coast / 2000) }
         else if config.zeroConfidenceOffMap && field.sample(at: p) == nil { conf = 0 }
         var unc = config.honestUncertainty && reportingUncertainty ? reportedUncertainty(at: p, clusterUnc: c.unc) : c.unc
         if config.sustainedClusterEvidence && reportingUncertainty && holdingAgainstFar {
-            // 锚点还在推算，但本地簇已失去支持，不应让导航把它当成可靠定位。
+            // The anchor is still dead-reckoning, but the local cluster lost support; navigation should not treat it as a reliable fix.
             unc = max(unc, config.lostUncertaintyCm)
         }
         if reportingUncertainty, wallProbe != nil { unc = max(unc, Self.wallProbeRadiusCm) }
@@ -3746,14 +3746,14 @@ public final class MagneticLocalizer {
         e.wallProbeActive = wallProbe != nil
         e.positionChange = positionChange
         e.clusterUncertaintyCm = c.unc
-        // 后验航向只在对外报的时候算（内部的收敛 / 挑战者判定不需要，省一遍粒子）
+        // Posterior heading is only computed when reporting externally (internal convergence / challenger decisions do not need it; saves a pass over particles)
         if reportingUncertainty, let hb = clusterHeadingBias(center: p) {
             e.headingBiasRad = hb.mean
             e.headingBiasSigmaRad = hb.sigma
             e.headingMultimodal = hb.multimodal
         }
-        // 房间：所有房间的权重一次算完，报权重最多的房间（不是加权平均点所在的房间——粒子分在两个房间时，
-        // 平均点可能落在中间的走廊或离错的房间更近，正好是房间级兜底要管的情况）
+        // Rooms: compute all room weights at once and report the heaviest room (not the room of the weighted mean point: with particles split between two rooms,
+        // the mean may land in the corridor between them or closer to the wrong room, exactly the case the room-level fallback is for)
         if config.reportRoom, let g = walkable?.rooms {
             let m = roomMasses(in: g)
             let order = m.indices.filter { m[$0] > 0 }.sorted { m[$0] > m[$1] }
@@ -3767,8 +3767,8 @@ public final class MagneticLocalizer {
         return e
     }
 
-    /// 主簇内（离 center ≤ clusterRadiusCm）粒子航向偏差的加权圆周统计（不能对角度做算术平均：±179° 平均成 0°）。
-    /// 多峰：36 格（10°）直方图上 ±30° 窗口的最大权重为主峰，离主峰 ≥ 90° 的窗口里最大权重 ≥ 0.2 即多峰。
+    /// Weighted circular statistics of heading offsets of particles in the main cluster (≤ clusterRadiusCm from center) (angles cannot be averaged arithmetically: ±179° would average to 0°).
+    /// Multimodal: on a 36-bin (10°) histogram the ±30° window with the largest weight is the main peak; a window ≥ 90° from it with weight ≥ 0.2 makes it multimodal.
     func clusterHeadingBias(center: Point2) -> (mean: Double, sigma: Double, multimodal: Bool)? {
         guard !xs.isEmpty else { return nil }
         let mx = logw.max() ?? 0
@@ -3782,27 +3782,27 @@ public final class MagneticLocalizer {
             let w = exp(logw[i] - mx)
             let c = cos(bias[i]), s = sin(bias[i])
             sw += w; sc += w * c; ss += w * s
-            var a = bias[i].truncatingRemainder(dividingBy: 2 * Double.pi)   // 规范到 [−π, π)
+            var a = bias[i].truncatingRemainder(dividingBy: 2 * Double.pi)   // normalize to [−π, π)
             if a < -Double.pi { a += 2 * Double.pi } else if a >= Double.pi { a -= 2 * Double.pi }
             hist[min(Int((a + Double.pi) / (2 * Double.pi) * Double(nb)), nb - 1)] += w
         }
         guard sw > 0, sw.isFinite else { return nil }
         let r = min(max((sc * sc + ss * ss).squareRoot() / sw, 1e-12), 1)
         let sigma = (-2 * log(r)).squareRoot()
-        // ±30° 窗口（7 格）权重
+        // Weight of the ±30° window (7 bins)
         var win = [Double](repeating: 0, count: nb)
         for k in 0..<nb { for d in -3...3 { win[k] += hist[(k + d + nb) % nb] } }
         for k in 0..<nb { win[k] /= sw }
         let main = win.indices.max { win[$0] < win[$1] }!
         var second = 0.0
         for k in 0..<nb {
-            let sep = min(abs(k - main), nb - abs(k - main))          // 格数，1 格 = 10°
+            let sep = min(abs(k - main), nb - abs(k - main))          // in bins, 1 bin = 10°
             if sep >= 9 { second = max(second, win[k]) }
         }
         return (atan2(ss, sc), sigma, second >= 0.2)
     }
 
-    /// 报的 1σ（cm，见 `ReportedUncertainty`）：√(全部粒子相对 p 的均方距离 + (步长散布缺口 · min(L, 地图边长))²)，不小于簇内散布
+    /// Reported 1σ (cm, see `ReportedUncertainty`): √(mean squared distance of all particles from p + (step spread shortfall · min(L, map side))²), no less than the in-cluster spread
     func reportedUncertainty(at p: Point2, clusterUnc: Double) -> Double {
         guard !xs.isEmpty else { return clusterUnc }
         let mx = logw.max() ?? 0
@@ -3820,7 +3820,7 @@ public final class MagneticLocalizer {
         return max(clusterUnc, (s2 / sw + model * model).squareRoot())
     }
 
-    /// 每个房间的粒子权重占比（下标 = 房间编号；不在任何房间的粒子不计入任何房间，但计入总权重）
+    /// Particle weight share per room (index = room id; particles outside any room count towards no room, but towards the total weight)
     func roomMasses(in g: RoomGraph) -> [Double] {
         let mx = logw.max() ?? 0
         var m = [Double](repeating: 0, count: g.rooms.count)
@@ -3833,18 +3833,18 @@ public final class MagneticLocalizer {
         return tot > 0 ? m.map { $0 / tot } : m
     }
 
-    // MARK: 静止冻结
+    // MARK: Stationary freeze
 
-    /// 正在静止冻结（`freezeStationary` 之后、`releaseStationaryFreeze` 之前）：step 不推粒子
+    /// Stationary freeze in effect (after `freezeStationary`, before `releaseStationaryFreeze`): step does not push particles
     public private(set) var stationaryFrozen = false
-    /// 冻结期间收到的位移（时刻取最近一次 `noteStationaryTime`），解冻时按需补推
+    /// Displacement received while frozen (timestamped with the latest `noteStationaryTime`), replayed on unfreeze as needed
     private var frozenBuffer: [(t: Int64, d: Point2, walkingDirection: WalkingDirectionMotion?)] = []
     private var stationaryClockMs: Int64 = 0
 
-    /// 静止够久（在房间里坐着 / 站着不动）：粒子向**各自房间**的加权中心收拢，加权散布不超过 `stationaryFreezeSpreadCm`，
-    /// 之后 step 的位移不推粒子（坐着时口袋里的伪步），直到 `releaseStationaryFreeze`。
-    /// 只在 `config.stationaryFreeze` 打开、已经收敛、（有房间图时）权重最多的房间占比 ≥ `stationaryFreezeMinRoomMass` 时生效；
-    /// 返回是否冻结了。粒子不会被挪到别的房间（不穿墙、不把 60/40 的房间之争硬判成 100/0），也不会被收进墙 / 家具里。
+    /// Stationary long enough (sitting / standing still in a room): particles gather towards the weighted centre of **their own room**, with weighted spread at most `stationaryFreezeSpreadCm`;
+    /// afterwards step displacements do not push particles (false steps in a pocket while seated) until `releaseStationaryFreeze`.
+    /// Only with `config.stationaryFreeze` on, converged, and (with a room graph) the heaviest room holding ≥ `stationaryFreezeMinRoomMass`;
+    /// returns whether it froze. Particles are never moved to another room (no wall crossing, no forcing a 60/40 room dispute to 100/0), nor into walls / furniture.
     @discardableResult
     public func freezeStationary() -> Bool {
         guard config.stationaryFreeze, hasConverged, !stationaryFrozen, !xs.isEmpty else { return false }
@@ -3862,8 +3862,8 @@ public final class MagneticLocalizer {
         return true
     }
 
-    /// 起身（真的在走了）：解除冻结，粒子散布（相对各自房间的中心）放大 `stationaryReleaseSpreadFactor` 倍（走不过去的粒子不动）；
-    /// `replaySinceMs` 给了时，把冻结期间这之后收到的位移补推一次（起身后头几步在判定「真的在走」之前就发生了，不能丢）。
+    /// Getting up (really walking): lift the freeze and enlarge particle spread (relative to each room's centre) by `stationaryReleaseSpreadFactor` (particles that cannot get there stay);
+    /// with `replaySinceMs`, replay the displacement received after that moment during the freeze (the first steps after getting up happen before "really walking" is decided and must not be lost).
     public func releaseStationaryFreeze(replaySinceMs: Int64? = nil) {
         guard stationaryFrozen else { return }
         stationaryFrozen = false
@@ -3880,11 +3880,11 @@ public final class MagneticLocalizer {
         }
     }
 
-    /// 告诉定位「现在几点」（冻结期间的位移缓冲按它打时间戳；`feedStationary` 会调）
+    /// Tells positioning "what time it is" (displacement buffered while frozen is timestamped with it; called by `feedStationary`)
     public func noteStationaryTime(_ tMs: Int64) { stationaryClockMs = tMs }
 
-    /// 每个粒子 → 它所在房间的加权中心（中心落在墙 / 家具里或别的房间时，取该房间里权重最大的粒子，保证能走）；
-    /// 没有房间图时全部用估计点
+    /// Each particle → weighted centre of its room (if the centre lies in a wall / furniture / another room, take the heaviest particle in that room so it is walkable);
+    /// without a room graph, everything uses the estimate
     private func roomCenters() -> [Point2] {
         guard let g = walkable?.rooms else {
             let c = estimate(reportingUncertainty: false).position
@@ -3905,7 +3905,7 @@ public final class MagneticLocalizer {
             if w > best[r].w { best[r] = (w, p) }
         }
         var cs = [Point2](repeating: .zero, count: none + 1)
-        // 不在任何房间格里的粒子（门洞、墙缝）向估计点收拢
+        // Particles not in any room cell (doorways, wall gaps) gather towards the estimate
         cs[none] = estimate(reportingUncertainty: false).position
         for r in cs.indices where sw[r] > 0 && r != none {
             let c = Point2(sx[r] / sw[r], sy[r] / sw[r])
@@ -3926,7 +3926,7 @@ public final class MagneticLocalizer {
         return sw > 0 ? (s2 / sw).squareRoot() : 0
     }
 
-    /// 粒子相对 c 的加权 RMS 距离（cm）
+    /// Weighted RMS distance (cm) of particles from c
     public func weightedSpread(around c: Point2) -> Double {
         let mx = logw.max() ?? 0
         var sw = 0.0, s2 = 0.0
@@ -3938,7 +3938,7 @@ public final class MagneticLocalizer {
         return sw > 0 ? (s2 / sw).squareRoot() : 0
     }
 
-    /// 每个粒子到它自己那个中心的偏移乘 factor。新位置不可走或换了房间时：收拢就退到中心（中心能走、在同一房间），放大就留在原地
+    /// Multiplies each particle's offset from its own centre by factor. When the new position is not walkable or changes rooms: gathering falls back to the centre (walkable, same room), enlarging stays in place
     private func rescaleParticles(centers cs: [Point2], factor: Double) {
         let g = walkable?.rooms
         for i in xs.indices {

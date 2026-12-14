@@ -4,7 +4,7 @@ import XCTest
 final class SurveyPathScreeningTests: XCTestCase {
     private typealias Screen = SurveyPathScreening
     private let grid = Screen.Grid(mapID: "test-floor", geometryVersion: 7, gridID: "grid-a")
-    // 完全合成的短时钟，100 ms 不是对真实数据有效期的建议。
+    // Fully synthetic short clock; 100 ms is not a recommendation for real-data validity.
     private let now: Int64 = 1_000
     private let policy = Screen.Policy(maxAgeMs: 100)
 
@@ -34,7 +34,7 @@ final class SurveyPathScreeningTests: XCTestCase {
         XCTAssertEqual(result.cells[1]?.bestWalkID, "b")
         XCTAssertEqual(result.cells[2]?.coverage, .uncovered)
         XCTAssertNil(result.cells[2]?.bestWalkID)
-        XCTAssertNil(result.cells[8])  // 不在目标区
+        XCTAssertNil(result.cells[8])  // outside the target area
         XCTAssertEqual(result.pathsToShow.map(\.walkID), ["a", "b"])
         XCTAssertEqual(result.pathsToShow.map(\.cellIDs), [Set([0]), Set([1])])
         XCTAssertEqual(result, try screen([c, b, a]))

@@ -1,11 +1,11 @@
 import Foundation
 
-/// 把通道中心线（`MapCross`，带宽度）栅格化成「能走的地方」，并记录每格的通道走向。
+/// Rasterizes aisle centre lines (`MapCross`, with width) into "walkable places" and records each cell's aisle direction.
 ///
-/// 定位用它做两件事：
-/// 1. 粒子不能穿货架：新位置不在通道里、或一步走过去中途穿过货架，就扣分；
-/// 2. 通道走向先验：在单一走向的通道里，行走方向应该沿通道轴线（场地货架几乎全是 0°/90°）。
-///    路口、岔口的格子有多个走向，不施加走向约束。
+/// Positioning uses it for two things:
+/// 1. particles cannot pass through shelves: a new position outside the aisles, or a step that crosses a shelf midway, is penalized;
+/// 2. aisle direction prior: in an aisle with a single direction, walking should follow the aisle axis (venue shelves are almost all 0°/90°).
+///    Cells at crossings and junctions have several directions and get no direction constraint.
 public struct WalkableMap {
     public let widthCm: Double
     public let heightCm: Double
@@ -13,19 +13,19 @@ public struct WalkableMap {
     public let cols: Int
     public let rows: Int
 
-    /// 每格的状态：0 不可走；1 可走，走向未定（路口）；2 可走，走向见 `axis`。
+    /// State of each cell: 0 not walkable; 1 walkable, direction undetermined (crossing); 2 walkable, direction in `axis`.
     private var state: [UInt8]
-    /// 通道走向，弧度，范围 [0, π)。只在 state == 2 时有意义。
+    /// Aisle direction, radians, in [0, π). Only meaningful when state == 2.
     private var axis: [Float]
     private var walkableIndices: [Int] = []
-    /// 房间约束（办公室地图：单元 + 门 + 墙建出来的）。通道地图、普通房间地面为 nil
+    /// Room constraint (office maps: built from units + doors + walls). nil for aisle maps and plain room floors
     public private(set) var rooms: RoomGraph?
     var wallMotionFaces: WallMotionFaces?
     // Optional exact geometry for the experimental vector replay only.
     var vectorMotionGeometry: VectorMotionGeometry?
 
     /// - Parameters:
-    ///   - marginCm: 在通道宽度之外再放宽多少，容忍地图中心线与真实通道的偏差。
+    ///   - marginCm: extra widening beyond the aisle width, tolerating offsets between the map's centre line and the real aisle.
     public init(crosses: [CrossSegment], widthCm: Double, heightCm: Double,
                 cellCm: Double = 25, marginCm: Double = 20) {
         precondition(widthCm > 0 && heightCm > 0 && cellCm > 0)
@@ -61,7 +61,7 @@ public struct WalkableMap {
                         state[k] = 2
                         axis[k] = Float(ang)
                     } else if state[k] == 2 {
-                        // 与已有走向差超过 20° 就是路口
+                        // More than 20° from the existing direction means a crossing
                         var d = abs(Double(axis[k]) - ang)
                         d = min(d, Double.pi - d)
                         if d > 20 * Double.pi / 180 { state[k] = 1 }
@@ -72,7 +72,7 @@ public struct WalkableMap {
         for k in 0..<state.count where state[k] != 0 { walkableIndices.append(k) }
     }
 
-    /// 房间：地面多边形以内、家具（四周放宽 marginCm）以外都能走，没有通道走向。
+    /// Rooms: walkable inside floor polygons and outside furniture (widened by marginCm on every side); no aisle direction.
     public init(floor: [[Point2]], obstacles: [ShelfRect], widthCm: Double, heightCm: Double,
                 cellCm: Double = 25, marginCm: Double = 15) {
         precondition(widthCm > 0 && heightCm > 0 && cellCm > 0)
@@ -84,7 +84,7 @@ public struct WalkableMap {
         state = [UInt8](repeating: 0, count: cols * rows)
         axis = [Float](repeating: 0, count: cols * rows)
         wallMotionFaces = WallMotionFaces(floor: floor, furniture: obstacles, furnitureMargin: marginCm)
-        // 每个多边形 / 家具只在自己的外包框里栅格化（地面多边形可能上千个，逐格对全部多边形测太慢）；结果与逐格测相同
+        // Each polygon / piece of furniture is rasterized only within its own bounding box (there may be thousands of floor polygons; testing every cell against all of them is too slow); the result equals per-cell testing
         for poly in floor where poly.count >= 3 {
             guard let (i0, i1, j0, j1) = cellRange(minX: poly.map(\.x).min()!, maxX: poly.map(\.x).max()!,
                                                    minY: poly.map(\.y).min()!, maxY: poly.map(\.y).max()!) else { continue }
@@ -110,8 +110,8 @@ public struct WalkableMap {
         for k in 0..<state.count where state[k] != 0 { walkableIndices.append(k) }
     }
 
-    /// 办公室：单元（房间 / 走廊）多边形里能走，墙挡住，门 / 开口打通，家具挡住；带房间编号（`rooms`），没有通道走向。
-    /// 规则见 `RoomGraph`。
+    /// Offices: walkable inside unit (room / corridor) polygons, blocked by walls, opened by doors / openings, blocked by furniture; with room ids (`rooms`), no aisle direction.
+    /// Rules in `RoomGraph`.
     public init(units: [MapUnit], doors: [MapRect], walls: [MapRect], obstacles: [ShelfRect],
                 obstaclePolygons: [[Point2]] = [], widthCm: Double, heightCm: Double,
                 config: RoomGraph.Config = .init()) {
@@ -119,7 +119,7 @@ public struct WalkableMap {
                                    obstaclePolygons: obstaclePolygons, widthCm: widthCm, heightCm: heightCm, config: config))
     }
 
-    /// 用建好的房间图（可走格 = 房间图里能走的格）
+    /// From a built room graph (walkable cells = walkable cells of the room graph)
     public init(rooms g: RoomGraph) {
         widthCm = g.widthCm
         heightCm = g.heightCm
@@ -133,13 +133,13 @@ public struct WalkableMap {
         for k in 0..<state.count where state[k] != 0 { walkableIndices.append(k) }
     }
 
-    /// 地图的房间约束版可走区域（单元来自 `StoreMap.roomUnits`）；地图没有单元返回 nil。
+    /// Room-constrained walkable area of the map (units from `StoreMap.roomUnits`); nil when the map has no units.
     public init?(roomsOf map: StoreMap, config: RoomGraph.Config = .init()) {
         guard let g = RoomGraph(map: map, config: config) else { return nil }
         self.init(rooms: g)
     }
 
-    /// 格心落在 [minX, maxX] × [minY, maxY]（cm）里的格子的列、行范围（含两端，裁到地图内，稍放宽一格）；没有返回 nil
+    /// Column and row range (inclusive, clipped to the map, widened by one cell) of cells whose centres lie in [minX, maxX] × [minY, maxY] (cm); nil if none
     private func cellRange(minX: Double, maxX: Double, minY: Double, maxY: Double) -> (Int, Int, Int, Int)? {
         guard minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite,
               maxX >= -cellCm, maxY >= -cellCm, minX <= widthCm + cellCm, minY <= heightCm + cellCm else { return nil }
@@ -149,11 +149,11 @@ public struct WalkableMap {
         return (i0, i1, j0, j1)
     }
 
-    /// 第 k 格能不能走（k = 行 × cols + 列）
+    /// Whether cell k is walkable (k = row × cols + column)
     public func isWalkable(index k: Int) -> Bool { k >= 0 && k < state.count && state[k] != 0 }
 
     public var walkableCellCount: Int { walkableIndices.count }
-    /// 可走面积（m²）。
+    /// Walkable area (m²).
     public var walkableAreaM2: Double { Double(walkableIndices.count) * cellCm * cellCm / 10_000 }
 
     private func index(_ p: Point2) -> Int? {
@@ -167,14 +167,14 @@ public struct WalkableMap {
         return state[k] != 0
     }
 
-    /// p 所在格的通道走向（弧度，[0, π)）。不可走、路口或在房间里（有房间编号）返回 nil：房间里不施加通道走向先验。
+    /// Aisle direction (radians, [0, π)) of the cell containing p. nil when not walkable, at a crossing, or in a room (has a room id): no aisle direction prior inside rooms.
     public func axisAngle(at p: Point2) -> Double? {
         guard let k = index(p), state[k] == 2 else { return nil }
         if let g = rooms, g.roomIndex(at: p) != nil { return nil }
         return Double(axis[k])
     }
 
-    /// 从 a 到 b 的直线是否一路都在可走区域里（每半格检查一次）。
+    /// Whether the straight line from a to b stays inside the walkable area (checked every half cell).
     public func isSegmentClear(from a: Point2, to b: Point2) -> Bool {
         let d = a.distance(to: b)
         let n = max(Int(d / (cellCm * 0.5)), 1)
@@ -185,12 +185,12 @@ public struct WalkableMap {
         return true
     }
 
-    /// 栅格寻路时逐格检查。遇到对角进出（包括端点）时，两侧都要满足 A* 的通行条件。
+    /// Checked cell by cell for grid routing. On diagonal moves (including end points) both sides must satisfy A*'s passability rule.
     func isRouteSegmentClear(from a: Point2, to b: Point2) -> Bool {
         GridTraversal.allCells(from: a, to: b, cellCm: cellCm, cols: cols, rows: rows) { state[$0] != 0 }
     }
 
-    /// 可走区域内均匀随机取一点。没有可走格时返回 nil。
+    /// A uniformly random point in the walkable area. nil when there are no walkable cells.
     func randomPoint(u1: Double, u2: Double, u3: Double) -> Point2? {
         guard !walkableIndices.isEmpty else { return nil }
         let k = walkableIndices[min(Int(u1 * Double(walkableIndices.count)), walkableIndices.count - 1)]
@@ -198,7 +198,7 @@ public struct WalkableMap {
         return Point2((Double(i) + u2) * cellCm, (Double(j) + u3) * cellCm)
     }
 
-    /// 离 p 最近的可走格中心，在 radiusCm 内找；找不到返回 nil。
+    /// Centre of the walkable cell nearest p, searched within radiusCm; nil if none.
     public func nearestWalkable(to p: Point2, radiusCm: Double) -> Point2? {
         if isWalkable(p) { return p }
         let r = Int((radiusCm / cellCm).rounded(.up))

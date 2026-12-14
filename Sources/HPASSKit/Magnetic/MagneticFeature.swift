@@ -1,12 +1,12 @@
 import Foundation
 
-/// 与手机朝向、航向无关的三个磁场特征（单位 µT）。
+/// Three magnetic features independent of phone orientation and heading (µT).
 public struct MagneticFeature: Equatable {
-    /// 总强度 |B|。
+    /// Total strength |B|.
     public var total: Double
-    /// 沿重力方向（向上）的分量 Bz。
+    /// Component along gravity (up), Bz.
     public var vertical: Double
-    /// 水平分量大小 Bh = √(|B|² − Bz²)。
+    /// Horizontal magnitude Bh = √(|B|² − Bz²).
     public var horizontal: Double
 
     public init(total: Double, vertical: Double, horizontal: Double) {
@@ -28,31 +28,31 @@ public struct MagneticFeature: Equatable {
     }
 }
 
-/// 从 IMU 样本提取旋转不变的磁场特征。
+/// Extracts rotation-invariant magnetic features from IMU samples.
 ///
-/// 「向上」方向：
-/// - 样本带重力列 / 四元数（格式 v4，`useSampleGravity`）时直接用它。CoreMotion 的 gravity 是陀螺辅助的，摆臂时手的
-///   离心加速度不会把它带偏（加速度低通会偏几十度，Bz 差 10～20 µT，而 Bz 是跟踪档权重最高的特征）；
-/// - 外部（FusionEngine 的姿态滤波）给的 `setUp`；
-/// - 都没有时退回加速度（含重力，Android 约定下静止时指向上方）的低通方向，和以前一样。
-/// 所以 Bz 只依赖倾角，不依赖航向。输出再做一次低通，压掉走路时的抖动。
-/// 非线程安全，与其他 HPASSKit 对象一样要在同一串行队列上使用。
+/// "Up" direction:
+/// - when the sample carries gravity columns / a quaternion (format v4, `useSampleGravity`), use it directly. CoreMotion gravity is gyro-aided, so the hand's
+///   centripetal acceleration while swinging does not bias it (a low-passed accelerometer is off by tens of degrees, Bz by 10–20 µT, and Bz is the most heavily weighted feature in the tracking profile);
+/// - `setUp` from outside (FusionEngine's attitude filter);
+/// - otherwise fall back to the low-passed direction of acceleration (including gravity; points up at rest under the Android convention), as before.
+/// So Bz depends only on tilt, not heading. The output is low-passed once more to suppress jitter while walking.
+/// Not thread-safe; like other HPASSKit objects, use it on one serial queue.
 public final class MagneticFeatureExtractor {
-    /// 重力方向低通时间常数（s）（只在退回加速度时用）。
+    /// Gravity direction low-pass time constant (s) (only used when falling back to acceleration).
     public var gravityTauS: Double = 0.5
-    /// 特征低通时间常数（s）。太大会让读数滞后（0.25 s 在 1.1 m/s 下就是 30 cm），建图是不滞后的，两边对不上。
+    /// Feature low-pass time constant (s). Too large makes readings lag (0.25 s is 30 cm at 1.1 m/s); map building does not lag, so the two would disagree.
     public var featureTauS: Double = 0.1
-    /// 样本自带重力列 / 四元数时直接用它当「向上」（没有这几列的老数据不受影响）。
+    /// Use the sample's gravity columns / quaternion as "up" when present (old data without those columns is unaffected).
     public var useSampleGravity = true
-    /// 定位时在低通之前检查已校准场强，避免不可信的尖峰污染后续正常帧。
-    /// 只用 minNormUT、maxNormUT。建图和离线诊断默认保留原有范围。
+    /// During positioning, check calibrated field strength before the low-pass so untrustworthy spikes do not contaminate the normal frames after them.
+    /// Uses only minNormUT and maxNormUT. Map building and offline diagnostics keep the original range by default.
     public var normCheck: MagneticTrustMonitor.Config?
 
     private var up: FusionVec3?
     private var smoothed: MagneticFeature?
     private var lastTMs: Int64?
     var lastMagneticSampleMs: Int64? { lastTMs }
-    /// 最近一次「向上」是不是外部 / 样本给的（不是加速度低通）。
+    /// Whether the latest "up" came from outside / the sample (not the accelerometer low-pass).
     public private(set) var upIsExternal = false
 
     public init() {}
@@ -71,8 +71,8 @@ public final class MagneticFeatureExtractor {
         upIsExternal = false
     }
 
-    /// 外部给「向上」方向（设备系，任意模长；例如 FusionEngine 姿态滤波的 up），之后的特征都用它，直到下一次 setUp /
-    /// 样本重力列覆盖。和实时定位页 raw 模式一样：磁场按原始磁力计的时刻送进来，向上方向用最近一次的。
+    /// Sets the "up" direction from outside (device frame, any magnitude; e.g. the up of FusionEngine's attitude filter); later features use it until the next setUp /
+    /// sample gravity column overrides it. Same as raw mode on the live positioning screen: the field arrives at raw magnetometer times and uses the latest up direction.
     public func setUp(_ u: (Double, Double, Double), tMs: Int64) {
         let v = FusionVec3(u.0, u.1, u.2)
         guard v.norm > 1e-6, v.norm.isFinite else { return }
@@ -81,7 +81,7 @@ public final class MagneticFeatureExtractor {
         gravityT = tMs
     }
 
-    /// 只更新重力方向（用加速度，或样本自带的重力列），不出特征。磁场来自别处（比如原始磁力计）时，先用它更新「向上」方向。
+    /// Updates only the gravity direction (from acceleration, or the sample's gravity columns) without producing a feature. When the field comes from elsewhere (e.g. the raw magnetometer), update "up" with this first.
     public func updateGravity(_ s: IMUSample) {
         if useSampleGravity, let su = s.upFromSample {
             up = su
@@ -100,7 +100,7 @@ public final class MagneticFeatureExtractor {
     }
     private var gravityT: Int64?
 
-    /// 用当前的重力方向，把一个磁场读数（设备坐标系，µT）变成特征。要先调用过 `updateGravity` / `setUp`。
+    /// Turns one field reading (device frame, µT) into features using the current gravity direction. Call `updateGravity` / `setUp` first.
     public func process(magnetic m3: (Double, Double, Double), tMs: Int64) -> MagneticFeature? {
         processNew(magnetic: m3, tMs: tMs) ?? smoothed
     }
@@ -140,7 +140,7 @@ public final class MagneticFeatureExtractor {
         var dt = 0.0
         if let last = lastTMs { dt = Double(s.tMs - last) / 1000.0 }
         lastTMs = s.tMs
-        if dt <= 0 || dt > 1.0 {         // 第一次、时间回退、或长时间断档：重新开始平滑
+        if dt <= 0 || dt > 1.0 {         // first sample, time going backwards, or a long gap: restart smoothing
             up = sampleUp ?? a
             smoothed = nil
             dt = 0

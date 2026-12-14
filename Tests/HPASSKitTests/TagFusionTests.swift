@@ -1,15 +1,15 @@
 import XCTest
 @testable import HPASSKit
 
-/// 标签锚定修正 + 质量筛选：合成一条沿 x 走的路，中间一段轨迹被推偏 12 m
+/// Tag-anchored correction + quality screening: a synthetic path along x with a middle stretch of the track pushed 12 m off
 final class TagFusionTests: XCTestCase {
     func scenario() -> (track: [(tMs: Int64, p: Point2)], ble: [BLESample], tags: [String: Point2]) {
         var tags: [String: Point2] = [:]
         for i in 0..<120 { tags["T\(i)"] = Point2(Double(i) * 50, i % 2 == 0 ? 150 : -150) }
         var track: [(tMs: Int64, p: Point2)] = [], ble: [BLESample] = []
-        for k in 0..<600 {                       // 60 秒，1 m/s
+        for k in 0..<600 {                       // 60 s, 1 m/s
             let t = Int64(k * 100), x = Double(k) * 10
-            let drift = (200...400).contains(k) ? 1200.0 : 0   // 20–40 秒偏 12 m
+            let drift = (200...400).contains(k) ? 1200.0 : 0   // 12 m off during 20–40 s
             track.append((t, Point2(x, drift)))
             if k % 2 == 0 {
                 let i = min(Int(x / 50), 119)
@@ -23,11 +23,11 @@ final class TagFusionTests: XCTestCase {
         let s = scenario()
         let c = TagTrajectoryCorrector(tagPositions: s.tags)
         c.smoothCm = 600
-        guard let (fn, st) = c.solve(track: s.track, ble: s.ble) else { return XCTFail("没解") }
+        guard let (fn, st) = c.solve(track: s.track, ble: s.ble) else { return XCTFail("no solution") }
         XCTAssertGreaterThan(st.maxShiftM, 10)
         XCTAssertLessThan(st.afterMedianM, 2.5)
-        XCTAssertLessThan(abs(fn(30_000).y + 1200), 300)   // 偏的那段拉回来
-        XCTAssertLessThan(abs(fn(5_000).y), 300)           // 正常的段不乱动
+        XCTAssertLessThan(abs(fn(30_000).y + 1200), 300)   // the off stretch pulled back
+        XCTAssertLessThan(abs(fn(5_000).y), 300)           // normal stretches untouched
     }
 
     func testGateRejectsDriftedSession() {
@@ -36,13 +36,13 @@ final class TagFusionTests: XCTestCase {
         g.minGoodSamples = 0
         let v = g.evaluate(name: "x", track: s.track, ble: s.ble, mag: [], others: nil, othersBuilder: nil)
         XCTAssertGreaterThan(v.report.bad, 0)
-        XCTAssertFalse(v.report.kept)                       // 能判断的段里 1/3 不合格 > 30%
+        XCTAssertFalse(v.report.kept)                       // 1/3 of judgeable segments fail > 30%
         let ok = g.evaluate(name: "y", track: s.track.map { ($0.tMs, Point2($0.p.x, 0)) }, ble: s.ble, mag: [], others: nil, othersBuilder: nil)
         XCTAssertTrue(ok.report.kept)
         XCTAssertEqual(ok.report.bad, 0)
     }
 
-    /// 短会话（30 秒、3 段能判断）只有 1 段偏：丢掉那段和前后，但整个会话保留
+    /// A short session (30 s, 3 judgeable segments) with only 1 off: drop that segment and its neighbours, but keep the session
     func testGateKeepsShortSessionWithOneBadWindow() {
         let s = scenario()
         let g = SessionQualityGate(tagPositions: s.tags)
@@ -60,15 +60,15 @@ final class TagFusionTests: XCTestCase {
     func testShelfSignParse() {
         XCTAssertEqual(ShelfSigns.parse("082-20")?.aisle, 82)
         XCTAssertEqual(ShelfSigns.parse("O82 - 2O")?.bay, 20)
-        XCTAssertEqual(ShelfSigns.parse("货位 067-02 ABC")?.aisle, 67)
+        XCTAssertEqual(ShelfSigns.parse("Bay 067-02 ABC")?.aisle, 67)
         XCTAssertNil(ShelfSigns.parse("1082-201"))
         XCTAssertNil(ShelfSigns.parse("IP54"))
     }
 
-    /// 只有货架标签、没有蓝牙标签：每 10 秒读到一次标签（人在 y≈0 的通道里），中间 20 秒轨迹偏 12 m
+    /// Shelf labels only, no BLE tags: a label read every 10 s (user in the aisle at y≈0), the track 12 m off for 20 s in the middle
     func testSignsAloneCorrectDrift() {
         let s = scenario()
-        // 区域：x 在读到时真实位置 ±150、y 在 [-100, 100]
+        // Region: x within ±150 of the true position when read, y in [-100, 100]
         var signs: [TagTrajectoryCorrector.SignObservation] = []
         for k in stride(from: 0, to: 600, by: 50) {
             let x = Double(k) * 10
@@ -76,11 +76,11 @@ final class TagFusionTests: XCTestCase {
         }
         let c = TagTrajectoryCorrector(tagPositions: [:])
         c.smoothCm = 600
-        guard let (fn, st) = c.solve(track: s.track, ble: [], signs: signs) else { return XCTFail("没解") }
+        guard let (fn, st) = c.solve(track: s.track, ble: [], signs: signs) else { return XCTFail("no solution") }
         XCTAssertEqual(st.signs, signs.count)
         XCTAssertLessThan(abs(fn(30_000).y + 1200), 300)
         XCTAssertLessThan(abs(fn(5_000).y), 150)
-        // 质量检查：偏的那段被标出来
+        // Quality check: the off stretch is flagged
         let g = SessionQualityGate(tagPositions: [:])
         g.minGoodSamples = 0
         let dist: [(tMs: Int64, distanceTo: (Point2) -> Double)] = signs.map { sg in (sg.tMs, { p in p.distance(to: sg.region(p)) }) }
@@ -92,18 +92,18 @@ final class TagFusionTests: XCTestCase {
 
 final class TagRangeFixTests: XCTestCase {
     func testFixAndNearestConsistent() {
-        // 人在 (1000, 500)；四片标签在周围 1～3 m，信号对应范围 3.5～6 m
+        // User at (1000, 500); four tags around at 1–3 m, signal ranges 3.5–6 m
         let tags: [TagRangeFix.Tag] = [(Point2(1100, 500), 350), (Point2(900, 600), 420), (Point2(1000, 300), 600), (Point2(1250, 450), 600)]
         let f = TagRangeFix.fix(tags)!
         XCTAssertLessThan(f.position.distance(to: Point2(1000, 500)), 250)
         XCTAssertEqual(TagRangeFix.agreement(tags, at: Point2(1000, 500)), 1)
-        // 轨迹偏到 (3000, 500)：最近的一致点回到标签附近
+        // Track drifted to (3000, 500): the nearest consistent point returns near the tags
         let q = TagRangeFix.nearestConsistent(tags, to: Point2(3000, 500))!
         XCTAssertLessThan(q.distance(to: Point2(1000, 500)), 700)
     }
 
     func testMapHeading() {
-        // 地图上方 = 318°；罗盘 318° → 朝地图上方（-y）= π；罗盘 48°（上方顺时针 90°）→ 朝 +x = π/2
+        // Map up = 318°; compass 318° → facing map up (-y) = π; compass 48° (90° clockwise from up) → facing +x = π/2
         XCTAssertEqual(abs(TagRangeFix.mapHeading(compassDeg: 318, mapUpBearingDeg: 318)), Double.pi, accuracy: 1e-9)
         XCTAssertEqual(TagRangeFix.mapHeading(compassDeg: 48, mapUpBearingDeg: 318), Double.pi / 2, accuracy: 1e-9)
     }

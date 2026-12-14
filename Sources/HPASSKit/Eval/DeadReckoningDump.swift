@@ -1,8 +1,8 @@
 import Foundation
 
-/// 诊断：纯计步推算（不用磁场 / 蓝牙）和参考轨迹逐拍对比，用来把真实 IMU 的推算误差拆成计步数、步长、航向几项
-/// （hpass-eval --dr-dump → tools/bench/dr_decompose.py）。惯导引擎和 `.pdrIMU` 回放同一份配置（`SessionEvaluator.replayFusion`），
-/// 起点 / 起步朝向的取法也一样（参考轨迹第一个点 + 真值前 1.5 m 方向），量到的就是送进粒子滤波的运动。
+/// Diagnostics: pure step-counting dead reckoning (no magnetics / Bluetooth) compared against the reference track frame by frame, to split real-IMU dead-reckoning error into step count, step length and heading terms
+/// (hpass-eval --dr-dump → tools/bench/dr_decompose.py). The inertial engine uses the same configuration as `.pdrIMU` replay (`SessionEvaluator.replayFusion`),
+/// and the start point / initial heading are chosen the same way (first reference point + direction of the first 1.5 m of truth), so what it measures is the motion fed to the particle filter.
 public enum DeadReckoningDump {
     public struct Row {
         public var tMs: Int64
@@ -13,11 +13,11 @@ public enum DeadReckoningDump {
         public var isMoving: Bool
         public var carryMode: CarryMode
         public var stepK: Double
-        /// 参考位置（参考轨迹在这一刻没有点时 nil）
+        /// Reference position (nil when the reference track has no point at this moment)
         public var reference: Point2?
     }
 
-    /// 回放一个会话的 IMU，返回参考轨迹开始之后的每一帧惯导输出。
+    /// Replays one session's IMU and returns the inertial output for every frame after the reference track starts.
     public static func run(dir: URL, map: StoreMap, carryMotion: Bool) throws -> [Row] {
         let truth = SessionEvaluator.loadTruth(dir)
         let s = try SurveySessionLoader.load(dir, requireAnchors: truth == nil, mapOriginOffsetCm: map.originOffsetCm)

@@ -3,7 +3,7 @@ import XCTest
 @testable import HPASSKit
 
 final class ARMapRotationFitTests: XCTestCase {
-    /// 一段 L 形轨迹，ARKit 系比地图系转了 40°：拟合出来的旋转应该就是 40°。
+    /// An L-shaped track with the ARKit frame rotated 40° from the map frame: the fitted rotation should be 40°.
     func testRecoversRotation() {
         let phi = 40 * Double.pi / 180
         let fit = ARMapRotationFit()
@@ -15,13 +15,13 @@ final class ARMapRotationFitTests: XCTestCase {
             fit.add(ar: a, map: m)
         }
         XCTAssertEqual(fit.phi ?? 0, phi, accuracy: 1e-6)
-        // 和 MapARTransform 的约定一致
+        // Same convention as MapARTransform
         let t = MapARTransform(pRef: Point2(1000, 500), aRef: .zero, phi: fit.phi!)
         let m = t.toMap(Point2(600, 300))
         XCTAssertEqual(m.x, 1000 + 600 * cos(phi) - 300 * sin(phi), accuracy: 1e-6)
     }
 
-    /// 走得太短不给结果。
+    /// Too short a walk gives no result.
     func testNeedsEnoughPath() {
         let fit = ARMapRotationFit()
         for i in 0...10 { fit.add(ar: Point2(Double(i) * 20, 0), map: Point2(Double(i) * 20, 0)) }

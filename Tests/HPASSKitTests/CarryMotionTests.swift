@@ -1,13 +1,13 @@
 import XCTest
 @testable import HPASSKit
 
-/// 携带无关的运动模型：携带模式分类、分模式步长 / 航向、摆臂步幅平均、重力列、粒子滤波按模式重撒。
-/// 全部用合成 IMU（SyntheticCarryIMU.swift）：看屏 → 口袋 / 通话 / 摆臂切换后航向能找回、粒子不瞬移。
+/// Carry-agnostic motion model: carry-mode classification, per-mode step length / heading, stride averaging while swinging, gravity columns, particle respawn by mode.
+/// All with synthetic IMU (SyntheticCarryIMU.swift): after switching from texting → pocket / call / swinging, heading recovers and particles do not teleport.
 final class CarryMotionTests: XCTestCase {
 
-    // MARK: - 工具
+    // MARK: - Tools
 
-    /// 60 m × 4 m 走廊的磁场（m 为单位），x 和 y 都有起伏，30 m 内不重复
+    /// Field of a 60 m × 4 m corridor (in m), undulating in both x and y, no repeats within 30 m
     private static func fieldAt(_ p: Point2) -> (vertical: Double, horizontal: Double) {
         let x = p.x / 100, y = p.y / 100
         let bz = -42 + 6 * sin(0.9 * x) + 4 * sin(0.37 * x + 1) + 2 * sin(1.7 * x + 0.5) + 3 * sin(1.1 * y + 0.3 * x)
@@ -41,7 +41,7 @@ final class CarryMotionTests: XCTestCase {
         return sim.generate()
     }
 
-    /// 沿走廊 +x 走（地图航向 90°）
+    /// Walk along the corridor toward +x (map heading 90°)
     private func straightScript(durationS: Double, postures: [CarryScript.PostureSeg], pauses: [CarryScript.Pause] = []) -> CarryScript {
         CarryScript(durationS: durationS, headings: [.init(fromS: 0, headingDeg: 90)], postures: postures, pauses: pauses)
     }
@@ -64,7 +64,7 @@ final class CarryMotionTests: XCTestCase {
         return FusionMath.degrees(atan2(s, c))
     }
 
-    /// 跑一遍引擎，返回每帧输出和对应真值
+    /// Run the engine once, return every output with its truth
     private func runEngine(_ data: (samples: [IMUSample], truth: [CarryTruth]), motionOn: Bool,
                            configure: ((inout FusionConfig) -> Void)? = nil) -> (engine: FusionEngine, outs: [(FusionOutput, CarryTruth)]) {
         var cfg = FusionConfig()
@@ -81,9 +81,9 @@ final class CarryMotionTests: XCTestCase {
         return (engine, outs)
     }
 
-    // MARK: - 合成器自检（约定一致）
+    // MARK: - Synthesiser self-check (consistent conventions)
 
-    /// 平放看屏、向左转（航向增大）→ 陀螺 gz > 0（和 FusionTests 的 ω_up 约定一致）；静止时 az ≈ +g、重力列 = 加速度。
+    /// Flat texting, turning left (heading increasing) → gyro gz > 0 (same as FusionTests' ω_up convention); at rest az ≈ +g and gravity columns = acceleration.
     func testSimulatorConventions() {
         var script = CarryScript(durationS: 8, headings: [.init(fromS: 0, headingDeg: 0), .init(fromS: 3, headingDeg: 90)],
                                  postures: [.init(fromS: 0, posture: .texting(tiltDeg: 0))], pauses: [.init(fromS: 0, toS: 2), .init(fromS: 5, toS: 8)])
@@ -98,20 +98,20 @@ final class CarryMotionTests: XCTestCase {
         }
         let turning = d.samples.filter { let t = Double($0.tMs - CarrySim.t0) / 1000; return t > 3.2 && t < 4.8 }
         let gz = turning.map(\.gz).reduce(0, +) / Double(turning.count)
-        XCTAssertEqual(gz, (Double.pi / 2) / 2, accuracy: 0.05, "左转 90°/2 s 应给 +0.785 rad/s 的 gz")
-        // 四元数给的「向上」和重力列一致
+        XCTAssertEqual(gz, (Double.pi / 2) / 2, accuracy: 0.05, "a 90° left turn over 2 s should give gz of +0.785 rad/s")
+        // The quaternion's "up" matches the gravity columns
         for s in d.samples.prefix(200) where s.attitude != nil {
             let u = FusionMath.upFromQuaternion(w: s.attitude!.w, x: s.attitude!.x, y: s.attitude!.y, z: s.attitude!.z)!
             let g = FusionVec3(s.gravity!.x, s.gravity!.y, s.gravity!.z).normalized
             XCTAssertLessThan(FusionMath.degrees(u.angle(to: g)), 0.5)
         }
-        // 姿态滤波只靠陀螺积分也能跟上这次转弯（合成器的陀螺和旋转自洽）
+        // The attitude filter keeps up with this turn from gyro integration alone (the synthesiser's gyro is consistent with its rotation)
         let (_, outs) = runEngine(d, motionOn: false)
         let last = outs.last!.0
         XCTAssertEqual(Self.angleDiffDeg(last.headingRad, FusionMath.radians(90)), 0, accuracy: 6)
     }
 
-    /// 摆臂时手的离心加速度会把「加速度低通」的向上方向带偏；重力列不受影响，Bz 误差明显更小。
+    /// While swinging, the hand's centripetal acceleration biases the "low-passed acceleration" up direction; gravity columns are unaffected and Bz error is clearly smaller.
     func testGravityColumnFixesVerticalFeatureWhileSwinging() {
         let d = simulate(straightScript(durationS: 14, postures: [.init(fromS: 0, posture: .swinging(armDeg: 15, wristYawDeg: 20))]))
         func bzError(useGravity: Bool) -> Double {
@@ -126,9 +126,9 @@ final class CarryMotionTests: XCTestCase {
             return sorted[sorted.count / 2]
         }
         let lpf = bzError(useGravity: false), grav = bzError(useGravity: true)
-        XCTAssertLessThan(grav, 1.5, "重力列当向上：Bz 中位误差 \(grav) µT")
-        XCTAssertLessThan(grav, lpf * 0.5, "加速度低通 \(lpf) µT vs 重力列 \(grav) µT")
-        // 老数据（没有重力列）：和以前一样走加速度低通，不崩
+        XCTAssertLessThan(grav, 1.5, "gravity columns as up: median Bz error \(grav) µT")
+        XCTAssertLessThan(grav, lpf * 0.5, "acceleration low-pass \(lpf) µT vs gravity columns \(grav) µT")
+        // Old data (no gravity columns): acceleration low-pass as before, no crash
         var v3 = straightScript(durationS: 4, postures: [.init(fromS: 0, posture: .texting(tiltDeg: 40))])
         v3.v4 = false
         let old = simulate(v3)
@@ -140,12 +140,12 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertFalse(ex.upIsExternal)
     }
 
-    // MARK: - IMUSample：格式 v4 列
+    // MARK: - IMUSample: format v4 columns
 
     func testIMUSampleCSVParsesV3AndV4() {
         let v3 = "1700000000000,0.1,0.2,9.8,0,0,0,20,0,-40,2,1,0,0,0,-1".split(separator: ",")
         let a = IMUSample.fromCSV(v3)!
-        XCTAssertNil(a.gravity, "v3 的四元数是占位，不读；没有重力列")
+        XCTAssertNil(a.gravity, "v3 quaternions are placeholders and not read; no gravity columns")
         XCTAssertNil(a.attitude)
         XCTAssertEqual(a.az, 9.8)
         let v4 = "1700000000000,0.1,0.2,9.8,0,0,0,20,0,-40,2,0.7071068,0.7071068,0,0,-1,0,0,9.80".split(separator: ",")
@@ -153,13 +153,13 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(b.gravity!.z, 9.80, accuracy: 1e-9)
         XCTAssertEqual(b.attitude!.w, 0.7071068, accuracy: 1e-6)
         XCTAssertEqual(b.upFromSample!.z, 1, accuracy: 1e-6)
-        // 重力列全 0（当时不可用）→ nil；四元数模长离谱 → nil
+        // All-zero gravity columns (unavailable at the time) → nil; absurd quaternion norm → nil
         let bad = "1700000000000,0.1,0.2,9.8,0,0,0,20,0,-40,2,3,0,0,0,-1,0,0,0".split(separator: ",")
         let c = IMUSample.fromCSV(bad)!
         XCTAssertNil(c.gravity)
         XCTAssertNil(c.attitude)
         XCTAssertNil(IMUSample.fromCSV("x,1".split(separator: ",")))
-        // 四元数 → 向上：设备绕 x 转 +90°（设备 → 世界）后设备 +y 指向世界 z，所以世界 z 在设备系里是 +y
+        // Quaternion → up: after rotating the device +90° about x (device → world), device +y points to world z, so world z is +y in the device frame
         let s2 = 0.5.squareRoot()
         let u = FusionMath.upFromQuaternion(w: s2, x: s2, y: 0, z: 0)!
         XCTAssertEqual(u.y, 1, accuracy: 1e-9)
@@ -181,11 +181,11 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(s.imu[0].attitude!.w, 1, accuracy: 1e-9)
     }
 
-    // MARK: - 携带模式分类
+    // MARK: - Carry-mode classification
 
     private func classify(_ posture: CarryPosture, proximity: Bool? = nil, stepHz: Double = 2.0,
                           after prior: CarryPosture? = nil) -> (modes: [CarryMode], state: CarryState) {
-        // prior：先这样拿 6 s 再换成 posture（竖持只能从手持过来），统计换之后 6 s 起的判定
+        // prior: hold like this for 6 s, then switch to posture (upright only comes from handheld); count verdicts from 6 s after the switch
         let off = prior == nil ? 0.0 : 6.0
         var postures: [CarryScript.PostureSeg] = [.init(fromS: off, posture: posture)]
         if let pr = prior { postures.insert(.init(fromS: 0, posture: pr), at: 0) }
@@ -218,25 +218,25 @@ final class CarryMotionTests: XCTestCase {
             (.bag(yawDeg: 60, swayDeg: 15), .bag),
         ]
         for (p, expected) in cases {
-            // 竖持只能从手持过来（一上来就竖着、陀螺小的按包里处理）
+            // Upright only comes from handheld (upright from the start with low gyro is treated as bag)
             let r = expected == .upright ? classify(p, after: .texting(tiltDeg: 40)) : classify(p)
             XCTAssertGreaterThanOrEqual(share(r.modes, expected), 0.8,
-                                        "\(p) → \(expected)：实际 \(Dictionary(grouping: r.modes, by: { $0 }).mapValues(\.count))，特征 \(r.state.features)")
+                                        "\(p) → \(expected): got \(Dictionary(grouping: r.modes, by: { $0 }).mapValues(\.count)), features \(r.state.features)")
         }
-        // 一上来就竖着、晃得少（包里 / 胸前口袋）：δ 未知，不能给竖持的紧先验（评审：1.5 Hz 的包里 100% 判成竖持）
+        // Upright from the start with little shaking (bag / chest pocket): δ unknown, must not get the tight upright prior (review: a 1.5 Hz bag was 100% classified upright)
         for hz in [1.5, 2.0] {
             XCTAssertEqual(share(classify(.upright(backDeg: 15), stepHz: hz).modes, .upright), 0, "\(hz) Hz")
             XCTAssertEqual(share(classify(.bag(yawDeg: 60, swayDeg: 15), stepHz: hz).modes, .upright), 0, "\(hz) Hz")
         }
-        // 近距离传感器说贴着：竖直的手机一律算通话（竖持和通话的 δ 先验相反，宁可算通话）
+        // Proximity sensor says covered: any vertical phone counts as a call (upright and call have opposite δ priors; prefer call)
         let near = classify(.upright(backDeg: 15), proximity: true, after: .texting(tiltDeg: 40))
         XCTAssertGreaterThanOrEqual(share(near.modes, .calling), 0.8)
-        // 近距离传感器说没贴着：接近竖直的后仰手机算竖持
+        // Proximity sensor says uncovered: a near-vertical phone tilted back counts as upright
         let far = classify(.calling(tiltDeg: 40, rightEar: true, headTurnDeg: 15), proximity: false)
         XCTAssertEqual(share(far.modes, .calling), 0)
     }
 
-    /// 站着不动 → still，但「携带姿态」沿用（口袋里站一会儿不会变成未知）
+    /// Standing still → still, but the "carry pose" is kept (standing a while with it in a pocket does not become unknown)
     func testClassifierStillKeepsActiveMode() {
         let d = simulate(straightScript(durationS: 16, postures: [.init(fromS: 0, posture: .pocket(yawDeg: 35, thighDeg: 25))],
                                         pauses: [.init(fromS: 8, toS: 16)]))
@@ -255,7 +255,7 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(st.activeMode, .pocket)
     }
 
-    /// 看屏 → 口袋：切换过程触发「操作手机」事件，几秒内判成口袋；全程模式切换次数有限（滞回起作用）
+    /// Texting → pocket: the transition triggers a "handled" event, pocket is detected within seconds; mode changes over the run are limited (hysteresis works)
     func testClassifierDetectsSwitchAndHandledEvent() {
         let switchAt = 10.0
         let d = simulate(straightScript(durationS: 24, postures: [.init(fromS: 0, posture: .texting(tiltDeg: 40)),
@@ -273,15 +273,15 @@ final class CarryMotionTests: XCTestCase {
             if st.mode != prev, st.mode.isCarryPosture, prev.isCarryPosture { changes += 1 }
             if st.mode.isCarryPosture { prev = st.mode }
         }
-        XCTAssertFalse(handledAt.isEmpty, "切换时应触发操作手机事件")
-        XCTAssertTrue(handledAt.allSatisfy { $0 >= switchAt - 0.3 && $0 <= switchAt + 2.5 }, "事件时刻 \(handledAt)")
+        XCTAssertFalse(handledAt.isEmpty, "the switch should trigger a handled event")
+        XCTAssertTrue(handledAt.allSatisfy { $0 >= switchAt - 0.3 && $0 <= switchAt + 2.5 }, "event times \(handledAt)")
         XCTAssertNotNil(pocketAt)
-        XCTAssertLessThan(pocketAt ?? .infinity, switchAt + 6, "切换后 6 s 内应判成口袋：\(pocketAt ?? -1)")
-        XCTAssertLessThanOrEqual(changes, 2, "携带姿态来回跳了 \(changes) 次")
+        XCTAssertLessThan(pocketAt ?? .infinity, switchAt + 6, "pocket should be detected within 6 s of the switch: \(pocketAt ?? -1)")
+        XCTAssertLessThanOrEqual(changes, 2, "carry pose flipped back and forth \(changes) times")
     }
 
-    /// 稳定的口袋 / 摆臂走路不该触发「操作手机」：步频 1.4～2.2 Hz、大腿 / 手臂摆幅 15～40° 扫一遍，
-    /// 一开始判出模式之后（> 5 s）一次事件都不许有（评审：1.5 Hz 慢走时每 2 s 误报一次，整圆重撒、判丢被一直压着）
+    /// Steady pocket / swinging walks must not trigger "handled": sweep cadence 1.4–2.2 Hz and thigh / arm swing 15–40°;
+    /// after the mode is first detected (> 5 s) not a single event is allowed (review: at a slow 1.5 Hz walk it false-fired every 2 s, respawning over the full circle and suppressing lost verdicts)
     func testNoHandledEventsInSteadyCarryAcrossCadences() {
         var bad: [String] = []
         for hz in [1.4, 1.5, 1.6, 1.8, 2.0, 2.2] {
@@ -298,10 +298,10 @@ final class CarryMotionTests: XCTestCase {
                 }
             }
         }
-        XCTAssertTrue(bad.isEmpty, "稳定携带误报操作手机：\(bad)")
+        XCTAssertTrue(bad.isEmpty, "steady carry falsely reported handling: \(bad)")
     }
 
-    /// HoldClassifier 的公开接口不变，静止时按倾角映射（原有行为），走动时映射携带模式
+    /// HoldClassifier's public API is unchanged: at rest it maps by tilt (original behaviour), while walking it maps the carry mode
     func testHoldClassifierShellMapsCarryModes() {
         let d = simulate(straightScript(durationS: 10, postures: [.init(fromS: 0, posture: .pocket(yawDeg: 35, thighDeg: 25))]))
         let h = HoldClassifier()
@@ -319,12 +319,12 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(h.carryMode, .unknown)
     }
 
-    // MARK: - 计步
+    // MARK: - Step counting
 
-    /// 自适应计步：毫秒时间戳抖动（19/20/21 ms）不改变计数；慢走（1.0 s/步）之后接正常步频（0.55 s/步）每步都数上
-    /// （评审：σ 窗按每个样本的 dt 改长度会被反复清空；步频锁的步周期卡在 1.1 s 时会一直只数一半）
+    /// Adaptive step counting: millisecond timestamp jitter (19/20/21 ms) does not change the count; after a slow walk (1.0 s/step) a normal cadence (0.55 s/step) counts every step
+    /// (review: the σ window was repeatedly cleared when resized by each sample's dt; with the cadence lock's step period stuck at 1.1 s it only ever counted half)
     func testAdaptiveStepDetectorJitterAndCadenceChange() {
-        /// 按给定的步周期序列生成 a_dyn（每步一个正弦周期，幅度 3 m/s²），返回 (样本, 真实步数)
+        /// Generate a_dyn from a sequence of step periods (one sine period per step, amplitude 3 m/s²), return (samples, true step count)
         func run(periods: [Double], jitter: Bool) -> (steps: Int, truth: Int) {
             let det = FusionStepDetector()
             det.adaptive = true
@@ -348,18 +348,18 @@ final class CarryMotionTests: XCTestCase {
         }
         let even = run(periods: Array(repeating: 0.55, count: 40), jitter: false)
         let jit = run(periods: Array(repeating: 0.55, count: 40), jitter: true)
-        XCTAssertEqual(Double(jit.steps), Double(even.steps), accuracy: 1, "抖动：\(jit) 对 \(even)")
+        XCTAssertEqual(Double(jit.steps), Double(even.steps), accuracy: 1, "jitter: \(jit) vs \(even)")
         XCTAssertEqual(Double(jit.steps), 40, accuracy: 2)
         let mixed = run(periods: Array(repeating: 1.0, count: 8) + Array(repeating: 0.55, count: 30), jitter: true)
-        XCTAssertEqual(Double(mixed.steps), Double(mixed.truth), accuracy: 2, "慢走接正常步频：\(mixed)")
+        XCTAssertEqual(Double(mixed.steps), Double(mixed.truth), accuracy: 2, "slow then normal cadence: \(mixed)")
         let slowStart = run(periods: [1.2] + Array(repeating: 0.55, count: 30), jitter: false)
-        XCTAssertEqual(Double(slowStart.steps), Double(slowStart.truth), accuracy: 2, "慢起步：\(slowStart)")
+        XCTAssertEqual(Double(slowStart.steps), Double(slowStart.truth), accuracy: 2, "slow start: \(slowStart)")
     }
 
-    /// 自适应阈值 + 步频锁：大幅度（口袋）信号每步之后有一个 1.5 m/s² 的脚跟次峰，固定阈值会多计一倍，自适应不会；
-    /// 小幅度（看屏）信号两者一样
+    /// Adaptive threshold + cadence lock: a large (pocket) signal has a 1.5 m/s² heel sub-peak after each step; a fixed threshold double-counts, adaptive does not;
+    /// for a small (texting) signal both agree
     func testAdaptiveStepDetectorRejectsSecondaryPeaks() {
-        /// 一个 0.7 s 的步周期：大谷 → 主峰 → 小谷 → 平 → 脚跟次峰（零均值，这样慢低通不会改变幅度；快低通会把窄峰压掉一些）
+        /// One 0.7 s step period: big valley → main peak → small valley → flat → heel sub-peak (zero mean so the slow low-pass keeps the amplitude; the fast low-pass flattens narrow peaks somewhat)
         func cycle(main: Double, bump: Double) -> [Double] {
             var v: [Double] = []
             for k in 0..<35 {
@@ -388,24 +388,24 @@ final class CarryMotionTests: XCTestCase {
         }
         let legacyBig = count(main: 4.5, bump: 1.8, adaptive: false)
         let adaptiveBig = count(main: 4.5, bump: 1.8, adaptive: true)
-        XCTAssertGreaterThan(Double(legacyBig.steps), Double(legacyBig.truth) * 1.5, "固定阈值应多计：\(legacyBig)")
-        XCTAssertEqual(Double(adaptiveBig.steps), Double(adaptiveBig.truth), accuracy: 2, "自适应：\(adaptiveBig)")
+        XCTAssertGreaterThan(Double(legacyBig.steps), Double(legacyBig.truth) * 1.5, "fixed threshold should over-count: \(legacyBig)")
+        XCTAssertEqual(Double(adaptiveBig.steps), Double(adaptiveBig.truth), accuracy: 2, "adaptive: \(adaptiveBig)")
         let legacySmall = count(main: 1.8, bump: 0, adaptive: false)
         let adaptiveSmall = count(main: 1.8, bump: 0, adaptive: true)
         XCTAssertEqual(legacySmall.steps, adaptiveSmall.steps)
         XCTAssertEqual(Double(legacySmall.steps), Double(legacySmall.truth), accuracy: 2)
-        // 关着时默认值和以前一样
+        // When off, defaults are as before
         XCTAssertFalse(FusionStepDetector().adaptive)
         XCTAssertEqual(FusionStepDetector().weinbergK, 0.45)
         XCTAssertEqual(StepDetectorTuning().peakMin, 0.7)
     }
 
-    /// 自适应阈值下限 0.7：iPhone 端平看屏慢走的步峰小（这里滤波后 ≈ 0.85 m/s²，低于原来的下限 1.0），自适应要一步不漏，
-    /// 固定阈值 1.0 数不到；手拿着站着不动的抖动（a_dyn 峰 ≈ 0.55，实测 P90 0.64）两者都不计成步
+    /// Adaptive threshold floor 0.7: step peaks of a slow flat-texting walk on iPhone are small (≈ 0.85 m/s² after filtering here, below the old floor of 1.0); adaptive must not miss a step,
+    /// the fixed 1.0 threshold misses them; hand jitter while standing still (a_dyn peak ≈ 0.55, measured P90 0.64) counts as no step for either
     func testAdaptiveStepFloorCountsLowAmplitudeWalking() {
         func cycle(main: Double) -> [Double] {
             var v: [Double] = []
-            for k in 0..<45 {   // 0.9 s 一步（慢走）
+            for k in 0..<45 {   // 0.9 s per step (slow walk)
                 let t = Double(k) * 0.02
                 var d = 0.0
                 if t < 0.2 { d = -0.8 * main * sin(Double.pi * t / 0.2) }
@@ -430,21 +430,21 @@ final class CarryMotionTests: XCTestCase {
         let cycles = 30
         let walkA = count({ c[$0 % c.count] }, samples: cycles * c.count, adaptive: true)
         let walkL = count({ c[$0 % c.count] }, samples: cycles * c.count, adaptive: false)
-        XCTAssertLessThan(walkA.maxDyn, 1.0, "步峰应低于原下限：\(walkA)")
-        XCTAssertGreaterThan(walkA.maxDyn, 0.7, "步峰应高于新下限：\(walkA)")
-        XCTAssertEqual(Double(walkA.steps), Double(cycles), accuracy: 2, "自适应小步：\(walkA)")
-        XCTAssertLessThan(walkL.steps, cycles / 3, "固定阈值数不到小步：\(walkL)")
-        // 手抖：几个 1～4 Hz 的正弦叠加，峰 ≈ 0.5
+        XCTAssertLessThan(walkA.maxDyn, 1.0, "step peaks should be below the old floor: \(walkA)")
+        XCTAssertGreaterThan(walkA.maxDyn, 0.7, "step peaks should be above the new floor: \(walkA)")
+        XCTAssertEqual(Double(walkA.steps), Double(cycles), accuracy: 2, "adaptive small steps: \(walkA)")
+        XCTAssertLessThan(walkL.steps, cycles / 3, "fixed threshold misses small steps: \(walkL)")
+        // Hand jitter: a few 1–4 Hz sines summed, peak ≈ 0.5
         let still: (Int) -> Double = { i in
             let t = Double(i) * 0.02
             return 0.22 * sin(2 * Double.pi * 1.3 * t + 0.4) + 0.18 * sin(2 * Double.pi * 2.1 * t + 1.9) + 0.1 * sin(2 * Double.pi * 3.7 * t + 0.7)
         }
         let stillA = count(still, samples: 1500, adaptive: true)
         XCTAssertLessThan(stillA.maxDyn, 0.7, "\(stillA)")
-        XCTAssertEqual(stillA.steps, 0, "站着手抖不计步：\(stillA)")
+        XCTAssertEqual(stillA.steps, 0, "hand jitter while standing is not a step: \(stillA)")
     }
 
-    /// 分模式 K 表接管步长，在线标定回写、持久化恢复；关着时 K 不变
+    /// The per-mode K table takes over step length, with online calibration write-back and persistence restore; K unchanged when off
     func testPerModeStepLengthAndOnlineCalibration() {
         let d = simulate(straightScript(durationS: 12, postures: [.init(fromS: 0, posture: .pocket(yawDeg: 35, thighDeg: 25))]))
         var table = CarryMotionTable.placeholder
@@ -455,12 +455,12 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(engine.activeCarryMode, .pocket)
         XCTAssertEqual(engine.effectiveStepLengthK, 0.37, accuracy: 1e-9)
         XCTAssertEqual(outs.last!.0.carryMode, .pocket)
-        // 默认 K 0.45 的引擎步长更长
+        // With the default K 0.45 the engine's steps are longer
         let (legacy, outsL) = runEngine(d, motionOn: false)
         XCTAssertEqual(legacy.effectiveStepLengthK, 0.45, accuracy: 1e-9)
         XCTAssertEqual(outsL.last!.0.carryMode, .unknown)
         XCTAssertEqual(outsL.last!.0.stepLengthM / outs.last!.0.stepLengthM, 0.45 / 0.37, accuracy: 0.15)
-        // 在线标定：粒子滤波说步长比例中位 1.2 → 吸收一半 → K × 1.1
+        // Online calibration: the particle filter says median step-scale ratio 1.2 → absorb half → K × 1.1
         var learned: (CarryMode, Double)?
         engine.onStepScaleLearned = { learned = ($0, $1) }
         let applied = engine.applyLearnedStepScale(1.2, for: .pocket)
@@ -468,22 +468,22 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(engine.effectiveStepLengthK, 0.37 * 1.1, accuracy: 1e-9)
         XCTAssertEqual(learned?.0, .pocket)
         XCTAssertEqual(learned?.1 ?? 0, 1.1, accuracy: 1e-9)
-        // 离谱的比例不吸收；限幅
+        // Absurd ratios are not absorbed; clamped
         XCTAssertEqual(engine.applyLearnedStepScale(3, for: .pocket), 1)
         for _ in 0..<20 { _ = engine.applyLearnedStepScale(1.9, for: .pocket) }
         XCTAssertEqual(engine.learnedStepScales[.pocket]!, 1.7, accuracy: 1e-9)
-        // 恢复持久化
+        // Restore from persistence
         engine.setLearnedStepScales([.pocket: 0.9, .texting: 5])
         XCTAssertEqual(engine.learnedStepScales[.pocket], 0.9)
         XCTAssertNil(engine.learnedStepScales[.texting])
         XCTAssertEqual(engine.effectiveStepLengthK, 0.37 * 0.9, accuracy: 1e-9)
-        // 关着时不吸收
+        // No absorption when off
         XCTAssertEqual(legacy.applyLearnedStepScale(1.2, for: .pocket), 1)
     }
 
-    // MARK: - 引擎航向几何
+    // MARK: - Engine heading geometry
 
-    /// 看屏 → 竖持：两个模式的前向轴都是行走方向，轴切换按几何补偿，引擎航向全程 ≈ 行走航向，不需要重撒
+    /// Texting → upright: both modes' forward axis is the walking direction; the axis switch is compensated geometrically, engine heading ≈ walking heading throughout, no respawn needed
     func testTextingToUprightKeepsWalkingHeading() {
         let d = simulate(straightScript(durationS: 24, postures: [.init(fromS: 0, posture: .texting(tiltDeg: 40)),
                                                                    .init(fromS: 10, posture: .upright(backDeg: 15))]))
@@ -495,31 +495,31 @@ final class CarryMotionTests: XCTestCase {
                 guard tt > 2, tt < 10 || tt > 12 else { continue }
                 maxErr = max(maxErr, abs(Self.angleDiffDeg(o.headingRad, t.headingRad)))
             }
-            XCTAssertLessThan(maxErr, 8, "motion=\(motionOn)：看屏→竖持航向最大偏差 \(maxErr)°")
+            XCTAssertLessThan(maxErr, 8, "motion=\(motionOn): max texting→upright heading error \(maxErr)°")
             if motionOn {
                 XCTAssertEqual(engine.activeCarryMode, .upright)
                 let kinds = engine.carryEvents.map(\.kind)
-                XCTAssertTrue(kinds.contains(.changed), "应有一次 texting→upright 的切换事件：\(kinds)")
+                XCTAssertTrue(kinds.contains(.changed), "expected a texting→upright change event: \(kinds)")
                 let ev = engine.carryEvents.first { $0.kind == .changed }!
                 XCTAssertEqual(ev.from, .texting); XCTAssertEqual(ev.to, .upright)
-                // 慢慢立起来（没有「操作手机」事件）：δ 没变（引擎前向轴按几何切换），只切参数、保留偏差
+                // Raised slowly (no "handled" event): δ unchanged (the engine forward axis switches geometrically), only parameters switch and the bias is kept
                 XCTAssertTrue(ev.keepBias)
                 XCTAssertEqual(ev.lostSuppressCm, 0)
             }
         }
     }
 
-    /// 口袋：引擎航向 = 前向轴方位角，和行走航向差一个常数夹角 δ（这里 ≈ 35°），而且不随大腿摆动漂
+    /// Pocket: engine heading = forward-axis bearing, a constant angle δ (≈ 35° here) from the walking heading, not drifting with the thigh swing
     func testPocketHeadingOffsetIsConstant() {
         let d = simulate(straightScript(durationS: 20, postures: [.init(fromS: 0, posture: .pocket(yawDeg: 35, thighDeg: 25))]))
         let (_, outs) = runEngine(d, motionOn: true)
-        // 起点航向是用户给的行走方向，所以一开始 δ 被吸收进了初值；测的是「稳定」：偏差的圆标准差小
+        // The start heading is the user-given walking direction, so δ is absorbed into the initial value at first; this measures "stability": small circular std of the offset
         let offs = outs.filter { Double($0.0.tMs - CarrySim.t0) / 1000 > 3 }.map { Self.angleDiffDeg($0.0.headingRad, $0.1.headingRad) }
-        XCTAssertLessThan(Self.circularStdDeg(offs), 6, "口袋里引擎航向相对行走方向应是常数，实际圆标准差 \(Self.circularStdDeg(offs))°")
+        XCTAssertLessThan(Self.circularStdDeg(offs), 6, "in a pocket the engine heading should be a constant offset from the walking direction, circular std \(Self.circularStdDeg(offs))°")
     }
 
-    /// 通话几何：手机接近竖直（后仰 25°）时前向轴 −z 指向侧面，切换后引擎航向偏 ≈ ±90°；
-    /// 后仰 45° 时前向轴切回 +y、指向后方，偏 ≈ 180°。所以通话的先验是 ±90° / 180° 三峰（见 CarryMotionTable）。
+    /// Call geometry: with the phone near vertical (tilted back 25°) the forward axis −z points sideways, so after the switch the engine heading is off ≈ ±90°;
+    /// tilted back 45° the forward axis switches back to +y pointing backward, off ≈ 180°. Hence the call prior has three peaks at ±90° / 180° (see CarryMotionTable).
     func testCallingHeadingGeometry() {
         for (tilt, expectedAbs) in [(25.0, 90.0), (45.0, 180.0)] {
             let d = simulate(straightScript(durationS: 20, postures: [.init(fromS: 0, posture: .texting(tiltDeg: 40)),
@@ -527,13 +527,13 @@ final class CarryMotionTests: XCTestCase {
             let (_, outs) = runEngine(d, motionOn: true)
             let offs = outs.filter { Double($0.0.tMs - CarrySim.t0) / 1000 > 11 }.map { Self.angleDiffDeg($0.0.headingRad, $0.1.headingRad) }
             let mean = abs(Self.circularMeanDeg(offs))
-            XCTAssertEqual(mean, expectedAbs, accuracy: 12, "后仰 \(tilt)°：通话时引擎航向偏差 \(mean)°")
+            XCTAssertEqual(mean, expectedAbs, accuracy: 12, "tilted back \(tilt)°: engine heading error during a call \(mean)°")
             XCTAssertLessThan(Self.circularStdDeg(offs), 8)
         }
         XCTAssertEqual(CarryMotionTable.placeholder[.calling].headingCentersDeg, [90, -90, 180])
     }
 
-    /// 摆臂：手腕偏航 ±20° 按步幅周期摆，步事件瞬间采样的航向抖得厉害；按一个步幅周期做圆平均之后抖动小得多
+    /// Swinging: wrist yaw ±20° with the stride; heading sampled at step events jitters a lot; circular averaging over one stride makes it much smaller
     func testSwingingStrideAverageReducesHeadingJitter() {
         let d = simulate(straightScript(durationS: 24, postures: [.init(fromS: 0, posture: .swinging(armDeg: 15, wristYawDeg: 20))]))
         func jitter(average: Bool) -> (std: Double, steps: Int, engine: FusionEngine) {
@@ -543,14 +543,14 @@ final class CarryMotionTests: XCTestCase {
         }
         let inst = jitter(average: false), avg = jitter(average: true)
         XCTAssertEqual(avg.engine.activeCarryMode, .swinging)
-        XCTAssertGreaterThan(inst.std, 8, "瞬时航向应明显抖动：\(inst.std)°")
-        XCTAssertLessThan(avg.std, inst.std * 0.5, "步幅平均 \(avg.std)° vs 瞬时 \(inst.std)°")
+        XCTAssertGreaterThan(inst.std, 8, "instant heading should jitter clearly: \(inst.std)°")
+        XCTAssertLessThan(avg.std, inst.std * 0.5, "stride average \(avg.std)° vs instant \(inst.std)°")
         XCTAssertLessThan(avg.std, 6)
-        // 24 s × 2 Hz = 48 步，摆臂的加速度更乱，允许 ±25%
-        XCTAssertEqual(Double(avg.steps), 46, accuracy: 12, "摆臂计步 \(avg.steps)")
+        // 24 s × 2 Hz = 48 steps; swinging acceleration is messier, allow ±25%
+        XCTAssertEqual(Double(avg.steps), 46, accuracy: 12, "swinging step count \(avg.steps)")
     }
 
-    /// 默认配置：motion 关、分类器不跑、输出 carryMode = unknown、K 不变、事件为空
+    /// Default config: motion off, classifier not running, output carryMode = unknown, K unchanged, no events
     func testMotionPathDisabledByDefault() {
         XCTAssertFalse(FusionConfig().motion.enabled)
         XCTAssertFalse(MagneticConfig().carryModeAdaptive)
@@ -561,7 +561,7 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertTrue(engine.carryEvents.isEmpty)
         XCTAssertTrue(outs.allSatisfy { $0.0.carryMode == .unknown })
         XCTAssertEqual(engine.effectiveStepLengthK, 0.45)
-        // 外部给模式（App 自己的分类器）
+        // Externally given mode (the App's own classifier)
         var cfg = FusionConfig(); cfg.motion.enabled = true; cfg.motion.internalClassifier = false
         let ext = FusionEngine(corridors: [], config: cfg)
         ext.setInitialPosition(.zero, headingRad: 0)
@@ -572,17 +572,17 @@ final class CarryMotionTests: XCTestCase {
         ext.setCarryMode(.pocket)
         _ = ext.process(d.samples[1])
         XCTAssertEqual(ext.carryEvents.last?.kind, .changed)
-        XCTAssertNil(ext.carryEvents.last?.headingSpreadDeg, "口袋：整圆")
+        XCTAssertNil(ext.carryEvents.last?.headingSpreadDeg, "pocket: full circle")
         ext.setCarryMode(.still)
         _ = ext.process(d.samples[2])
-        XCTAssertEqual(ext.activeCarryMode, .pocket, "still 不改变携带姿态")
+        XCTAssertEqual(ext.activeCarryMode, .pocket, "still does not change the carry pose")
         XCTAssertEqual(ext.carryMode, .still)
     }
 
-    // MARK: - 粒子滤波：重撒
+    // MARK: - Particle filter: respawn
 
-    /// carryModeChanged：粒子位置一个都不动、估计不变；航向偏差撒开（整圆 / 双峰 / 保留原偏差）；步长比例撒开；
-    /// 之后走 suppressLostCm 不判丢
+    /// carryModeChanged: no particle position moves and the estimate is unchanged; heading bias spread out (full circle / bimodal / keep existing bias); step-scale ratio spread;
+    /// then no lost verdict for suppressLostCm of walking
     func testCarryModeChangedRespreadsWithoutMovingParticles() {
         var cfg = MagneticConfig.tracking(odometry: .pdr)
         cfg.carryModeAdaptive = true
@@ -595,10 +595,10 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(after.position.x, before.position.x, accuracy: 1e-9)
         XCTAssertEqual(after.position.y, before.position.y, accuracy: 1e-9)
         XCTAssertEqual(after.uncertaintyCm, before.uncertaintyCm, accuracy: 1e-9)
-        XCTAssertGreaterThan(spreadAfter.headingSpreadDeg, 80, "整圆均匀后航向散布应很大")
+        XCTAssertGreaterThan(spreadAfter.headingSpreadDeg, 80, "heading spread should be large after a uniform full circle")
         XCTAssertTrue(loc.lostSuppressed)
         XCTAssertEqual(loc.respreadCount, 1)
-        // 双峰 ±90°：偏差集中在 ±90° 附近
+        // Bimodal ±90°: bias concentrated near ±90°
         loc.carryModeChanged(spreadDeg: 10, centersDeg: [90, -90], suppressLostCm: 0)
         let biases = loc.headingBiasesForTesting().map { FusionMath.degrees($0) }
         let nearPlus = biases.filter { abs(Self.angleDiffDeg(FusionMath.radians($0), FusionMath.radians(90))) < 30 }.count
@@ -606,11 +606,11 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertGreaterThan(nearPlus, biases.count / 3)
         XCTAssertGreaterThan(nearMinus, biases.count / 3)
         XCTAssertGreaterThan(nearPlus + nearMinus, biases.count * 9 / 10)
-        // 保留原偏差只在附近撒开：中心仍在 ±90°
+        // Keeping the existing bias only spreads nearby: centres still at ±90°
         loc.carryModeChanged(spreadDeg: 5, keepBias: true, suppressLostCm: 0)
         let kept = loc.headingBiasesForTesting().map { FusionMath.degrees($0) }
         XCTAssertGreaterThan(kept.filter { abs(abs(Self.angleDiffDeg(FusionMath.radians($0), 0)) - 90) < 25 }.count, kept.count * 9 / 10)
-        // 保护期随走过的路耗尽（新建一个：上面那次 1500 cm 的保护期还没走完）
+        // The protection period is used up by walking (new localizer: the 1500 cm protection above is not used up yet)
         let l2 = MagneticLocalizer(field: corridorField(), walkable: corridorWalkable(), config: cfg, seed: 3)
         l2.reset(start: Point2(300, 200), spreadCm: TrackingProfile.startSpreadCm)
         l2.carryModeChanged(spreadDeg: 10, suppressLostCm: 300)
@@ -619,7 +619,7 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertFalse(l2.lostSuppressed)
     }
 
-    /// setCarryMode / apply：关着什么都不做；第一次告知只切参数；再换模式才重撒；视觉里程计不管；reset 后要重新告知
+    /// setCarryMode / apply: nothing when off; the first notice only switches parameters; respawn only on a later mode change; visual odometry ignores it; must be notified again after reset
     func testSetCarryModeAndApplyFollowConfig() {
         let off = MagneticLocalizer(field: corridorField(), config: .tracking(odometry: .pdr), seed: 1)
         off.reset(start: Point2(300, 200), spreadCm: 50)
@@ -633,18 +633,18 @@ final class CarryMotionTests: XCTestCase {
         cfg.carryModeAdaptive = true
         let loc = MagneticLocalizer(field: corridorField(), config: cfg, seed: 1)
         loc.reset(start: Point2(300, 200), spreadCm: 50)
-        XCTAssertFalse(loc.setCarryMode(.pocket), "第一次告知不重撒")
+        XCTAssertFalse(loc.setCarryMode(.pocket), "no respawn on the first notice")
         XCTAssertEqual(loc.carryMode, .pocket)
         XCTAssertEqual(loc.config.featureWeights.0, 0.6)
         XCTAssertEqual(loc.config.observationSigmaFloorUT, 5)
         XCTAssertEqual(loc.config.headingBiasWalkDegPerM, 4)
-        XCTAssertFalse(loc.setCarryMode(.still), "still 不是携带姿态")
-        XCTAssertFalse(loc.setCarryMode(.pocket), "同一模式不重撒")
+        XCTAssertFalse(loc.setCarryMode(.still), "still is not a carry pose")
+        XCTAssertFalse(loc.setCarryMode(.pocket), "no respawn for the same mode")
         XCTAssertTrue(loc.setCarryMode(.texting))
         XCTAssertEqual(loc.respreadCount, 1)
         XCTAssertEqual(loc.config.featureWeights.0, 0.5)
         XCTAssertTrue(loc.lostSuppressed)
-        // 事件
+        // Events
         let p = CarryMotionTable.placeholder[.swinging]
         let ev = CarryMotionEvent(tMs: 0, kind: .changed, from: .texting, to: .swinging, headingSpreadDeg: p.headingSpreadDeg,
                                   headingCentersDeg: p.headingCentersDeg, keepBias: false, initialScaleSigma: p.initialScaleSigma,
@@ -655,19 +655,19 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(loc.respreadCount, 2)
         let initial = CarryMotionEvent(tMs: 0, kind: .initial, from: .unknown, to: .pocket, headingSpreadDeg: nil, headingCentersDeg: [0],
                                        keepBias: false, initialScaleSigma: 0.1, lostSuppressCm: 0)
-        XCTAssertFalse(loc.apply(initial), "initial 只切参数、不重撒")
+        XCTAssertFalse(loc.apply(initial), "initial only switches parameters, no respawn")
         XCTAssertEqual(loc.carryMode, .pocket)
         XCTAssertEqual(loc.respreadCount, 2)
         let handled = CarryMotionEvent(tMs: 0, kind: .handled, from: .pocket, to: .pocket, headingSpreadDeg: 30, headingCentersDeg: [0],
                                        keepBias: true, initialScaleSigma: 0.1, lostSuppressCm: 500)
         XCTAssertTrue(loc.apply(handled))
         XCTAssertEqual(loc.respreadCount, 3)
-        // reset 后模式归零，再告知不重撒
+        // After reset the mode is cleared; notifying again does not respawn
         loc.reset(start: Point2(300, 200), spreadCm: 50)
         XCTAssertEqual(loc.carryMode, .unknown)
         XCTAssertFalse(loc.lostSuppressed)
         XCTAssertFalse(loc.setCarryMode(.pocket))
-        // 视觉里程计：携带方式不影响位移，什么都不做
+        // Visual odometry: the carry style does not affect displacement, does nothing
         var vio = MagneticConfig.tracking(odometry: .vio)
         vio.carryModeAdaptive = true
         let v = MagneticLocalizer(field: corridorField(), config: vio, seed: 1)
@@ -675,13 +675,13 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertFalse(v.setCarryMode(.pocket))
         XCTAssertFalse(v.apply(ev))
         XCTAssertEqual(v.config.initialHeadingBiasSigmaDeg, 5)
-        // 冷启动配置档默认不受影响
+        // The cold-start profile is unaffected by default
         XCTAssertFalse(MagneticConfig.liveColdStart(visualOdometry: false).carryModeAdaptive)
         XCTAssertEqual(TrackingProfile.motion(for: .pocket).headingSpreadDeg, nil)
         XCTAssertEqual(TrackingProfile.motion(for: .texting).headingSpreadDeg, 15)
     }
 
-    /// 步长比例统计 / 吸收（在线标定 K 的另一半）
+    /// Step-scale statistics / absorption (the other half of online K calibration)
     func testScaleStatisticsAndAbsorb() {
         let loc = MagneticLocalizer(field: corridorField(), config: .tracking(odometry: .pdr), seed: 2)
         loc.reset(start: Point2(300, 200), spreadCm: 50)
@@ -691,18 +691,18 @@ final class CarryMotionTests: XCTestCase {
         loc.absorbStepScale(1.25)
         let s1 = loc.scaleStatistics()
         XCTAssertEqual(s1.median, 0.8, accuracy: 0.02)
-        loc.absorbStepScale(0)      // 离谱的不动
+        loc.absorbStepScale(0)      // absurd values change nothing
         XCTAssertEqual(loc.scaleStatistics().median, 0.8, accuracy: 0.02)
     }
 
-    // MARK: - 整条流水线：合成 IMU → FusionEngine → MagneticFeature → MagneticLocalizer
+    // MARK: - Whole pipeline: synthetic IMU → FusionEngine → MagneticFeature → MagneticLocalizer
 
     private struct PipelineRun {
         var errs: [(tMs: Int64, errCm: Double, converged: Bool, mode: CarryMode)] = []
         var respreads = 0
         var lost = 0
         var finalHeadingSpreadDeg = 0.0
-        var teleportCm = 0.0          // 重撒那一帧估计位置相对上一帧的移动
+        var teleportCm = 0.0          // movement of the estimate in the respawn frame relative to the previous frame
         var events: [CarryMotionEvent] = []
         var suppressedWhileCold = false
         var calibrations = 0
@@ -714,7 +714,7 @@ final class CarryMotionTests: XCTestCase {
             errs.filter { let t = Double($0.tMs - CarrySim.t0) / 1000; return t >= a && t <= b }.map(\.errCm).max() ?? 0
         }
         var final: (errCm: Double, converged: Bool) { (errs.last?.errCm ?? .infinity, errs.last?.converged ?? false) }
-        /// 每 2 s 一个误差（cm），诊断用
+        /// One error every 2 s (cm), for diagnostics
         var trajectory: String {
             var out: [String] = []
             var next = 0.0
@@ -736,7 +736,7 @@ final class CarryMotionTests: XCTestCase {
         engine.setInitialPosition(data.truth[0].position, headingRad: data.truth[0].headingRad)
         var mcfg = MagneticConfig.tracking(odometry: .pdr)
         if coldStart {
-            // App 的只靠地磁冷启动：不知道起点和朝向，收敛门打开、没定到不报位置
+            // The App's magnetic-only cold start: unknown start and heading, convergence gate on, no position before a fix
             mcfg = MagneticConfig.liveColdStart(visualOdometry: false)
             mcfg.applyColdStartGate()
             mcfg.uniformHeadingForInjection = true
@@ -780,8 +780,8 @@ final class CarryMotionTests: XCTestCase {
         return run
     }
 
-    /// 看屏 20 m 后放进口袋（δ ≈ 35°），再走 30 m：切换后几十米内位置找回、没判丢；重撒那一帧估计不瞬移。
-    /// 对照：老路径（没有重撒）在同一剧本上的末端误差。
+    /// Texting for 20 m, then into a pocket (δ ≈ 35°), then 30 m more: position recovers within tens of metres after the switch without a lost verdict; no teleport in the respawn frame.
+    /// Control: the old path's (no respawn) final error on the same script.
     func testPocketSwitchRecoversWithoutTeleport() {
         let switchAt = 20.0 / 1.3
         let script = straightScript(durationS: switchAt + 30 / 1.3 + 2,
@@ -790,23 +790,23 @@ final class CarryMotionTests: XCTestCase {
         let d = simulate(script)
         let r = runPipeline(d, motionOn: true)
         let legacy = runPipeline(d, motionOn: false)
-        print("口袋切换：新路径 末端 \(Int(r.final.errCm)) cm 收敛 \(r.final.converged) 重撒 \(r.respreads) 判丢 \(r.lost) 航向散布 \(Int(r.finalHeadingSpreadDeg))°"
-              + "；老路径 末端 \(Int(legacy.final.errCm)) cm 收敛 \(legacy.final.converged) 判丢 \(legacy.lost)")
-        print("  新路径轨迹：" + r.trajectory)
-        print("  老路径轨迹：" + legacy.trajectory)
-        XCTAssertLessThan(r.err(at: switchAt - 1) ?? .infinity, 200, "切换前看屏跟踪应已收敛")
-        XCTAssertGreaterThanOrEqual(r.respreads, 1, "切换应触发重撒")
-        XCTAssertTrue(r.events.contains { $0.kind == .changed && $0.to == .pocket }, "应有 texting→pocket 事件：\(r.events.map { ($0.kind, $0.to) })")
-        XCTAssertLessThan(r.teleportCm, 120, "重撒那一帧估计不该瞬移：\(r.teleportCm) cm")
-        XCTAssertEqual(r.lost, 0, "重撒后的保护期内不该判丢")
+        print("pocket switch: new path final \(Int(r.final.errCm)) cm converged \(r.final.converged) respawns \(r.respreads) lost \(r.lost) heading spread \(Int(r.finalHeadingSpreadDeg))°"
+              + "; old path final \(Int(legacy.final.errCm)) cm converged \(legacy.final.converged) lost \(legacy.lost)")
+        print("  new path track: " + r.trajectory)
+        print("  old path track: " + legacy.trajectory)
+        XCTAssertLessThan(r.err(at: switchAt - 1) ?? .infinity, 200, "texting tracking should have converged before the switch")
+        XCTAssertGreaterThanOrEqual(r.respreads, 1, "the switch should trigger a respawn")
+        XCTAssertTrue(r.events.contains { $0.kind == .changed && $0.to == .pocket }, "expected a texting→pocket event: \(r.events.map { ($0.kind, $0.to) })")
+        XCTAssertLessThan(r.teleportCm, 120, "the estimate must not teleport in the respawn frame: \(r.teleportCm) cm")
+        XCTAssertEqual(r.lost, 0, "no lost verdict during the protection period after a respawn")
         XCTAssertTrue(r.final.converged)
-        XCTAssertLessThan(r.final.errCm, 300, "口袋里走 30 m 后误差 \(r.final.errCm) cm")
-        XCTAssertLessThan(r.maxErr(from: switchAt + 12, to: script.durationS), 400, "切换 12 s 之后不该再有大误差")
-        XCTAssertLessThan(r.finalHeadingSpreadDeg, 45, "航向偏差应重新收紧：\(r.finalHeadingSpreadDeg)°")
+        XCTAssertLessThan(r.final.errCm, 300, "error after 30 m in a pocket \(r.final.errCm) cm")
+        XCTAssertLessThan(r.maxErr(from: switchAt + 12, to: script.durationS), 400, "no large errors 12 s after the switch")
+        XCTAssertLessThan(r.finalHeadingSpreadDeg, 45, "heading bias should tighten again: \(r.finalHeadingSpreadDeg)°")
     }
 
-    /// 看屏 → 口袋 → 再拿出来看屏（罗盘关）：拿出来之后不能按 δ≈0 的紧先验重撒（引擎航向翻转后已不等于前向轴方位角），
-    /// 末端位置和航向都要找回（评审：texting→pocket→texting）
+    /// Texting → pocket → texting again (compass off): after taking it out, must not respawn with the tight δ≈0 prior (after the engine heading flipped it no longer equals the forward-axis bearing);
+    /// final position and heading must recover (review: texting→pocket→texting)
     func testTextingPocketTextingRoundTrip() {
         let a = 20.0 / 1.3, b = a + 15 / 1.3
         let script = straightScript(durationS: b + 20 / 1.3,
@@ -815,19 +815,19 @@ final class CarryMotionTests: XCTestCase {
                                                .init(fromS: b, posture: .texting(tiltDeg: 40))])
         let d = simulate(script)
         let r = runPipeline(d, motionOn: true)
-        print("看屏→口袋→看屏：末端 \(Int(r.final.errCm)) cm 收敛 \(r.final.converged) 重撒 \(r.respreads) 判丢 \(r.lost) 航向散布 \(Int(r.finalHeadingSpreadDeg))°")
-        print("  轨迹：" + r.trajectory)
-        // 拿出来之后的 changed（→ texting）保留偏差、不是 δ≈0 的 15° 紧先验
+        print("texting→pocket→texting: final \(Int(r.final.errCm)) cm converged \(r.final.converged) respawns \(r.respreads) lost \(r.lost) heading spread \(Int(r.finalHeadingSpreadDeg))°")
+        print("  track: " + r.trajectory)
+        // The changed (→ texting) after taking it out keeps the bias, not the tight 15° δ≈0 prior
         let back = r.events.filter { $0.kind == .changed && $0.to == .texting && Double($0.tMs - CarrySim.t0) / 1000 > b - 1 }
-        XCTAssertFalse(back.isEmpty, "应有 →texting 事件：\(r.events.map { ($0.kind, $0.to) })")
-        XCTAssertTrue(back.allSatisfy { $0.keepBias || $0.headingSpreadDeg == nil }, "操作手机之后不能按紧先验重撒：\(r.events.map { (Double($0.tMs - CarrySim.t0) / 1000, $0.kind, $0.from, $0.to, $0.keepBias) })")
+        XCTAssertFalse(back.isEmpty, "expected a →texting event: \(r.events.map { ($0.kind, $0.to) })")
+        XCTAssertTrue(back.allSatisfy { $0.keepBias || $0.headingSpreadDeg == nil }, "must not respawn with the tight prior after handling: \(r.events.map { (Double($0.tMs - CarrySim.t0) / 1000, $0.kind, $0.from, $0.to, $0.keepBias) })")
         XCTAssertEqual(r.lost, 0)
         XCTAssertTrue(r.final.converged)
-        XCTAssertLessThan(r.final.errCm, 300, "末端误差 \(r.final.errCm) cm")
+        XCTAssertLessThan(r.final.errCm, 300, "final error \(r.final.errCm) cm")
     }
 
-    /// 只靠地磁的冷启动中途换携带方式（看屏 → 口袋，会有 handled / changed 事件）：不进「刚重撒」保护期，
-    /// 收敛门照常起作用，报出来的位置（收敛后）不能是错的（> 5 m）
+    /// Changing carry style midway through a magnetic-only cold start (texting → pocket, with handled / changed events): no "just respawned" protection period,
+    /// the convergence gate works as usual, and reported positions (after convergence) must not be wrong (> 5 m)
     func testColdStartCarryEventsDoNotForceWrongFix() {
         let switchAt = 8.0
         let script = straightScript(durationS: 50 / 1.3,
@@ -836,15 +836,15 @@ final class CarryMotionTests: XCTestCase {
         let d = simulate(script)
         for seed: UInt64 in [3, 7, 11] {
             let r = runPipeline(d, motionOn: true, seed: seed, coldStart: true)
-            XCTAssertTrue(r.events.contains { $0.kind == .handled || $0.kind == .changed }, "应有携带事件")
-            XCTAssertFalse(r.suppressedWhileCold, "冷启动没收敛时不该进保护期")
+            XCTAssertTrue(r.events.contains { $0.kind == .handled || $0.kind == .changed }, "expected carry events")
+            XCTAssertFalse(r.suppressedWhileCold, "no protection period while cold start has not converged")
             let wrong = r.errs.filter { $0.converged && $0.errCm > 500 }
-            XCTAssertTrue(wrong.isEmpty, "seed \(seed)：冷启动报了错位置 \(wrong.prefix(3).map { Int($0.errCm) }) cm")
+            XCTAssertTrue(wrong.isEmpty, "seed \(seed): cold start reported wrong positions \(wrong.prefix(3).map { Int($0.errCm) }) cm")
         }
     }
 
-    /// 步频 / 速度和 K=0.45 不匹配（每人步长不同）：1.6～2.2 Hz、速度 1.3 m/s 走 55 m 看屏，量末端误差；
-    /// 打开在线 K 标定后误差不比不标定大，且 K 朝真实步长的方向走（评审：之前只在 2.0 Hz 正好匹配时测过）
+    /// Cadence / speed not matching K=0.45 (step length differs per person): 1.6–2.2 Hz at 1.3 m/s, 55 m texting, measure the final error;
+    /// with online K calibration the error is no worse than without, and K moves toward the true step length (review: previously only tested at an exactly matching 2.0 Hz)
     func testStrideMismatchGridWithOnlineCalibration() {
         var lines: [String] = []
         for hz in [1.6, 1.8, 2.2] {
@@ -853,30 +853,30 @@ final class CarryMotionTests: XCTestCase {
             let d = simulate(script)
             let off = runPipeline(d, motionOn: true)
             let on = runPipeline(d, motionOn: true, calibrateEveryCm: 1500)
-            lines.append("\(hz) Hz: 不标定 末端 \(Int(off.final.errCm)) cm / 标定 \(Int(on.final.errCm)) cm（\(on.calibrations) 次，K \(String(format: "%.3f", on.finalK))）")
+            lines.append("\(hz) Hz: uncalibrated final \(Int(off.final.errCm)) cm / calibrated \(Int(on.final.errCm)) cm (\(on.calibrations) times, K \(String(format: "%.3f", on.finalK)))")
             XCTAssertLessThanOrEqual(on.final.errCm, off.final.errCm + 100, "\(hz) Hz")
             if on.calibrations > 0 {
-                // 步频低 → 真实步长（1.3/hz）比 K=0.45 给的长 → K 应该变大；步频高反之
+                // Low cadence → true step length (1.3/hz) longer than K=0.45 gives → K should grow; the reverse for high cadence
                 let truthStepM = 1.3 / hz
-                XCTAssertEqual(on.finalK > 0.45, truthStepM > 0.65, "\(hz) Hz：K \(on.finalK)")
+                XCTAssertEqual(on.finalK > 0.45, truthStepM > 0.65, "\(hz) Hz: K \(on.finalK)")
             }
         }
-        print("步长失配网格：" + lines.joined(separator: "；"))
+        print("step length mismatch grid: " + lines.joined(separator: "; "))
     }
 
-    /// 视觉里程计标定 K：步频和 K 不匹配（真实步长 1.3 m/s ÷ 步频）时，喂同一段的「ARKit」位置（真值转个任意角度、平移，
-    /// ARKit 坐标系和地图无关），K 朝真值方向走、走完 55 m 后推算的净位移比例比不标定时离 1 近得多
+    /// Visual-odometry K calibration: with cadence and K mismatched (true step length 1.3 m/s ÷ cadence), feeding the same stretch's "ARKit" positions (truth rotated by an arbitrary angle and shifted,
+    /// ARKit frame unrelated to the map), K moves toward the truth and after 55 m the dead-reckoned net displacement ratio is much closer to 1 than without calibration
     func testVisualOdometryCalibrationLearnsStride() {
         for hz in [1.6, 2.2] {
             var script = straightScript(durationS: 55 / 1.3, postures: [.init(fromS: 0, posture: .texting(tiltDeg: 40))])
             script.stepHz = hz
             let d = simulate(script)
-            // 不标定：推算净位移 / 真值净位移
+            // Uncalibrated: dead-reckoned net displacement / true net displacement
             let (plain, outs0) = runEngine(d, motionOn: true)
             let ratio0 = outs0.last!.0.position.distance(to: outs0.first!.0.position)
                 / outs0.last!.1.position.distance(to: outs0.first!.1.position)
             XCTAssertEqual(plain.activeCarryMode, .texting)
-            // 标定：每个惯导输出配上当时的「ARKit」位置
+            // Calibrated: pair each inertial output with the "ARKit" position at that time
             var cfg = FusionConfig()
             cfg.useMagneticHeading = false
             cfg.useCorridorConstraint = false
@@ -894,24 +894,24 @@ final class CarryMotionTests: XCTestCase {
                 cal.observeVisualOdometry(tMs: o.tMs, ar: ar, trackingNormal: true, pdr: o.position, engine: engine)
             }
             let k = engine.learnedStepScales[.texting] ?? 1
-            print("视觉里程计标定 \(hz) Hz：不标定 推算/真值 \(String(format: "%.3f", ratio0))，标定 \(cal.vioUpdates) 次，"
-                  + "学到 \(String(format: "%.3f", k))（真值要 \(String(format: "%.3f", 1 / ratio0))），比值 \(cal.lastVIORatio ?? 0)")
-            XCTAssertGreaterThanOrEqual(cal.vioUpdates, 2, "\(hz) Hz：55 m 至少该更新两次")
+            print("visual odometry calibration \(hz) Hz: uncalibrated dead reckoning/truth \(String(format: "%.3f", ratio0)), calibrated \(cal.vioUpdates) times, "
+                  + "learned \(String(format: "%.3f", k)) (truth needs \(String(format: "%.3f", 1 / ratio0))), ratio \(cal.lastVIORatio ?? 0)")
+            XCTAssertGreaterThanOrEqual(cal.vioUpdates, 2, "\(hz) Hz: 55 m should update at least twice")
             XCTAssertEqual(learned.last?.0, .texting)
-            // 方向对，而且离真值比 1 近一大截（每 20 m 吸收一半：两次之后剩 1/4）
-            XCTAssertEqual(k > 1, ratio0 < 1, "\(hz) Hz：学到 \(k)，不标定的比例 \(ratio0)")
+            // Right direction, and much closer to the truth than 1 (absorbing half every 20 m: a quarter left after two)
+            XCTAssertEqual(k > 1, ratio0 < 1, "\(hz) Hz: learned \(k), uncalibrated ratio \(ratio0)")
             XCTAssertLessThan(abs(k - 1 / ratio0), 0.45 * abs(1 - 1 / ratio0) + 0.02, "\(hz) Hz")
             XCTAssertEqual(engine.effectiveStepLengthK, CarryMotionTable.placeholder[.texting].stepLengthK * k, accuracy: 1e-9)
         }
     }
 
-    /// 视觉里程计标定的门限：ARKit 跟踪不正常、惯导投影进通道、窗口里净位移比例离谱（漏步 / 惯导没在推）、
-    /// 携带运动模型关着都不收；粒子后验默认不写进 K（`learnFromPosterior` 关）
+    /// Visual-odometry calibration gates: nothing is taken when ARKit tracking is abnormal, inertial is projected into a corridor, the window's net displacement ratio is absurd (missed steps / inertial not pushing),
+    /// or the carry motion model is off; the particle posterior is not written into K by default (`learnFromPosterior` off)
     func testVisualOdometryCalibrationGating() {
         let d = simulate(straightScript(durationS: 6, postures: [.init(fromS: 0, posture: .texting(tiltDeg: 40))]))
         let (engine, _) = runEngine(d, motionOn: true)
         XCTAssertEqual(engine.activeCarryMode, .texting)
-        // ARKit 1 m/s、惯导 0.8 m/s，每 100 ms 一次：比值 1.25
+        // ARKit 1 m/s, inertial 0.8 m/s, every 100 ms: ratio 1.25
         func feed(_ cal: StepScaleCalibrator, seconds: Double, pdrSpeed: Double = 80, tracking: Bool = true) -> Int {
             var n = 0
             for i in 0..<Int(seconds * 10) {
@@ -922,25 +922,25 @@ final class CarryMotionTests: XCTestCase {
             }
             return n
         }
-        // 跟踪不正常：不收
+        // Tracking abnormal: not taken
         let c0 = StepScaleCalibrator()
         XCTAssertEqual(feed(c0, seconds: 30, tracking: false), 0)
         XCTAssertNil(engine.learnedStepScales[.texting])
-        // 正常：20 m 一批，比值 1.25，吸收一半 → 1.125
+        // Normal: a 20 m batch, ratio 1.25, absorb half → 1.125
         let c1 = StepScaleCalibrator()
         XCTAssertEqual(feed(c1, seconds: 21), 1)
         XCTAssertEqual(c1.lastVIORatio ?? 0, 1.25, accuracy: 0.02)
         XCTAssertEqual(engine.learnedStepScales[.texting] ?? 0, 1.125, accuracy: 0.015)
-        // 惯导几乎不动（漏步 / 没在推）：窗口比值离谱，整窗不要
+        // Inertial barely moves (missed steps / not pushing): absurd window ratio, the whole window is dropped
         let c2 = StepScaleCalibrator()
         XCTAssertEqual(feed(c2, seconds: 40, pdrSpeed: 10), 0)
         XCTAssertEqual(engine.learnedStepScales[.texting] ?? 0, 1.125, accuracy: 0.015)
-        // 惯导投影进通道：不收
+        // Inertial projected into a corridor: not taken
         let c4 = StepScaleCalibrator()
         engine.config.useCorridorConstraint = true
         XCTAssertEqual(feed(c4, seconds: 30), 0)
         engine.config.useCorridorConstraint = false
-        // 携带模型关着：不收
+        // Carry model off: not taken
         let (legacy, _) = runEngine(d, motionOn: false)
         let c5 = StepScaleCalibrator()
         for i in 0..<300 {
@@ -948,9 +948,9 @@ final class CarryMotionTests: XCTestCase {
             XCTAssertNil(c5.observeVisualOdometry(tMs: Int64(i * 100), ar: Point2(100 * s, 0), trackingNormal: true,
                                                   pdr: Point2(80 * s, 0), engine: legacy))
         }
-        // 粒子后验默认不写进 K
+        // The particle posterior is not written into K by default
         XCTAssertFalse(StepScaleCalibrator().learnFromPosterior)
-        // 分类器报口袋（ARKit 却跟踪正常 = 其实拿在手里，是误判）：不给口袋学 K
+        // Classifier says pocket (but ARKit tracks normally = actually handheld, a misclassification): no K learned for pocket
         let dp = simulate(straightScript(durationS: 6, postures: [.init(fromS: 0, posture: .pocket(yawDeg: 35, thighDeg: 25))]))
         let (pocket, _) = runEngine(dp, motionOn: true)
         XCTAssertEqual(pocket.activeCarryMode, .pocket)
@@ -964,20 +964,20 @@ final class CarryMotionTests: XCTestCase {
         XCTAssertEqual(StepScaleCalibrator.vioModes, [.texting, .upright])
     }
 
-    /// 一开始就在口袋里、起点和朝向已知：第一次判出模式不重撒，直接按口袋参数跟踪
+    /// In a pocket from the start with known start and heading: no respawn on the first detected mode, track directly with pocket parameters
     func testPocketFromStartTracksWithKnownHeading() {
         let script = straightScript(durationS: 30 / 1.3, postures: [.init(fromS: 0, posture: .pocket(yawDeg: 35, thighDeg: 25))])
         let d = simulate(script)
         let r = runPipeline(d, motionOn: true)
-        XCTAssertEqual(r.respreads, 0, "第一次判出携带姿态不重撒")
+        XCTAssertEqual(r.respreads, 0, "no respawn when the carry pose is first detected")
         XCTAssertTrue(r.events.contains { $0.kind == .initial && $0.to == .pocket })
         XCTAssertEqual(r.lost, 0)
         XCTAssertTrue(r.final.converged)
-        XCTAssertLessThan(r.final.errCm, 250, "口袋已知朝向跟踪末端误差 \(r.final.errCm) cm")
+        XCTAssertLessThan(r.final.errCm, 250, "final error of pocket tracking with known heading \(r.final.errCm) cm")
         XCTAssertLessThan(r.maxErr(from: 3, to: script.durationS), 400)
     }
 
-    /// 看屏 → 贴耳通话（后仰 25°，右耳，头部转动 ±15°）：引擎航向偏 90°，三峰先验重撒后找回
+    /// Texting → call at the ear (tilted back 25°, right ear, head turning ±15°): engine heading off by 90°, recovered after a three-peak prior respawn
     func testCallingSwitchRecovers() {
         let switchAt = 20.0 / 1.3
         let script = straightScript(durationS: switchAt + 30 / 1.3 + 2,
@@ -985,17 +985,17 @@ final class CarryMotionTests: XCTestCase {
                                                .init(fromS: switchAt, posture: .calling(tiltDeg: 40, rightEar: true, headTurnDeg: 15))])
         let d = simulate(script)
         let r = runPipeline(d, motionOn: true)
-        print("通话切换：末端 \(Int(r.final.errCm)) cm 收敛 \(r.final.converged) 重撒 \(r.respreads) 判丢 \(r.lost) 航向散布 \(Int(r.finalHeadingSpreadDeg))°")
-        print("  轨迹：" + r.trajectory)
-        XCTAssertTrue(r.events.contains { $0.kind == .changed && $0.to == .calling }, "应有 texting→calling 事件：\(r.events.map { ($0.kind, $0.to) })")
+        print("call switch: final \(Int(r.final.errCm)) cm converged \(r.final.converged) respawns \(r.respreads) lost \(r.lost) heading spread \(Int(r.finalHeadingSpreadDeg))°")
+        print("  track: " + r.trajectory)
+        XCTAssertTrue(r.events.contains { $0.kind == .changed && $0.to == .calling }, "expected a texting→calling event: \(r.events.map { ($0.kind, $0.to) })")
         XCTAssertLessThan(r.teleportCm, 120)
         XCTAssertEqual(r.lost, 0)
         XCTAssertTrue(r.final.converged)
-        XCTAssertLessThan(r.final.errCm, 300, "通话里走 30 m 后误差 \(r.final.errCm) cm")
+        XCTAssertLessThan(r.final.errCm, 300, "error after 30 m on a call \(r.final.errCm) cm")
         XCTAssertLessThan(r.maxErr(from: switchAt + 12, to: script.durationS), 400)
     }
 
-    /// 看屏 → 手握摆臂：δ 未知 + 周期抖动，整圆重撒 + 步幅平均 + 只信 |B| 之后找回
+    /// Texting → swinging in hand: δ unknown + periodic jitter; recovered after full-circle respawn + stride averaging + trusting only |B|
     func testSwingingSwitchRecovers() {
         let switchAt = 20.0 / 1.3
         let script = straightScript(durationS: switchAt + 30 / 1.3 + 2,
@@ -1003,22 +1003,22 @@ final class CarryMotionTests: XCTestCase {
                                                .init(fromS: switchAt, posture: .swinging(armDeg: 15, wristYawDeg: 20))])
         let d = simulate(script)
         let r = runPipeline(d, motionOn: true)
-        print("摆臂切换：末端 \(Int(r.final.errCm)) cm 收敛 \(r.final.converged) 重撒 \(r.respreads) 判丢 \(r.lost) 航向散布 \(Int(r.finalHeadingSpreadDeg))°")
-        print("  轨迹：" + r.trajectory)
-        XCTAssertTrue(r.events.contains { $0.kind == .changed && $0.to == .swinging }, "应有 texting→swinging 事件：\(r.events.map { ($0.kind, $0.to) })")
+        print("swinging switch: final \(Int(r.final.errCm)) cm converged \(r.final.converged) respawns \(r.respreads) lost \(r.lost) heading spread \(Int(r.finalHeadingSpreadDeg))°")
+        print("  track: " + r.trajectory)
+        XCTAssertTrue(r.events.contains { $0.kind == .changed && $0.to == .swinging }, "expected a texting→swinging event: \(r.events.map { ($0.kind, $0.to) })")
         XCTAssertLessThan(r.teleportCm, 120)
         XCTAssertEqual(r.lost, 0)
         XCTAssertTrue(r.final.converged)
-        XCTAssertLessThan(r.final.errCm, 350, "摆臂里走 30 m 后误差 \(r.final.errCm) cm")
+        XCTAssertLessThan(r.final.errCm, 350, "error after 30 m swinging \(r.final.errCm) cm")
     }
 
-    /// 老路径在纯看屏直走上照旧（回归守门）；新路径在同一剧本上不差
+    /// The old path is unchanged on plain straight texting (regression guard); the new path is no worse on the same script
     func testTextingStraightWalkBothPaths() {
         let d = simulate(straightScript(durationS: 40 / 1.3, postures: [.init(fromS: 0, posture: .texting(tiltDeg: 40))]))
         for on in [false, true] {
             let r = runPipeline(d, motionOn: on)
             XCTAssertTrue(r.final.converged, "motion=\(on)")
-            XCTAssertLessThan(r.final.errCm, 200, "motion=\(on)：末端误差 \(r.final.errCm) cm")
+            XCTAssertLessThan(r.final.errCm, 200, "motion=\(on): final error \(r.final.errCm) cm")
             XCTAssertEqual(r.lost, 0)
             XCTAssertEqual(r.respreads, 0)
         }

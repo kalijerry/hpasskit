@@ -1,31 +1,31 @@
 import Foundation
 
-/// 办公室这类「房间 + 走廊 + 门」地图的房间约束：把单元多边形栅格化成房间编号，墙挡住，门洞打通。
+/// Room constraints for "rooms + corridors + doors" maps such as offices: rasterizes unit polygons into room ids, with walls blocking and doorways opening.
 ///
-/// 输入（都是地图坐标，cm）：
-/// - 单元（map.json `units`；没有时用 `floorPolygons`，见 `StoreMap.roomUnits`）：可走的单元各有一个房间编号，
-///   不可走的单元（structure、shaft…）和 `obstaclePolygons` 挡住；
-/// - 墙（MapWall）：挡住。房间扫描的墙只有约 10 cm 厚，比格子还薄，所以厚度方向每边放宽 `wallMarginCm`，保证墙在栅格上是连续的一条；
-/// - 门 / 开口（MapDoor、MapOpening）：门矩形沿墙方向是门宽，垂直墙方向放宽到 `doorDepthCm`，
-///   覆盖的格子打通（压过墙），记成门洞格，连接两侧的房间。IMDF 的开口就是单元边界上的一条线段，同样处理；
-/// - 家具（MapShelf）：四周放宽 `furnitureMarginCm` 后挡住（放宽的部分不压门洞）。
+/// Inputs (all in map coordinates, cm):
+/// - units (map.json `units`; `floorPolygons` when absent, see `StoreMap.roomUnits`): each walkable unit gets a room id,
+///   non-walkable units (structure, shaft…) and `obstaclePolygons` block;
+/// - walls (MapWall): block. Room-scan walls are only about 10 cm thick, thinner than a cell, so each side is widened by `wallMarginCm` across the thickness, keeping walls continuous on the grid;
+/// - doors / openings (MapDoor, MapOpening): the door rectangle is the door width along the wall, widened to `doorDepthCm` across it;
+///   covered cells are opened (overriding walls) and recorded as doorway cells that connect the rooms on both sides. An IMDF opening is a segment on a unit boundary and is handled the same way;
+/// - furniture (MapShelf): blocks after widening by `furnitureMarginCm` on every side (the widened part does not override doorways).
 ///
-/// 定位用它做两件事：粒子一步从一个房间走到另一个房间、中途没经过连接这两个房间的门洞，就算穿墙（见
-/// `MagneticConfig.roomConstraints`）；估计结果带房间编号和房间置信度（见 `MagneticConfig.reportRoom`）。
-/// IMDF 地图没有墙，相邻单元直接贴着，墙只能靠这条「不经门不能换房间」的规则。
+/// Positioning uses it for two things: a particle step from one room to another that does not pass through a doorway connecting the two counts as crossing a wall (see
+/// `MagneticConfig.roomConstraints`); estimates carry a room id and room confidence (see `MagneticConfig.reportRoom`).
+/// IMDF maps have no walls and adjacent units touch directly, so walls rely entirely on this "no room change without a door" rule.
 public final class RoomGraph {
     public struct Config {
         public var cellCm: Double = 25
         public var furnitureMarginCm: Double = 15
-        /// 墙矩形四周放宽（cm）。≥ 0.75 格时斜墙在栅格上也不会出现对角缝
+        /// Widening around wall rectangles (cm). At ≥ 0.75 cell, slanted walls leave no diagonal gaps on the grid either
         public var wallMarginCm: Double = 20
-        /// 门洞垂直墙方向的总深度（cm）：打通墙缝，并伸进两侧房间各约一半
+        /// Total doorway depth across the wall (cm): opens the wall gap and reaches about halfway into each room
         public var doorDepthCm: Double = 80
-        /// 门洞沿墙方向每边收窄（cm，门框）
+        /// Doorway narrowed on each side along the wall (cm, door frame)
         public var doorInsetCm: Double = 0
-        /// 有墙的地图里，没有墙的房间分界当隐形门（见 init 第 7 步）
+        /// In maps with walls, room boundaries without walls count as invisible doors (see step 7 of init)
         public var openSeams = true
-        /// 隐形门最短多长（cm）：比这短的缝当成墙角没对齐
+        /// Minimum length of an invisible door (cm); shorter gaps are treated as misaligned wall corners
         public var minOpenSeamCm: Double = 60
         public init() {}
     }
@@ -36,19 +36,19 @@ public final class RoomGraph {
     public let cellCm: Double
     public let cols: Int
     public let rows: Int
-    /// 有房间编号的单元（可走单元，按输入顺序），房间编号 = 下标
+    /// Units with room ids (walkable units, in input order); room id = index
     public let rooms: [MapUnit]
-    /// 旧地图仅凭地面轮廓生成的 F1、F2 等标签不算房间几何证据。
+    /// Labels such as F1, F2 generated only from floor outlines of old maps are not room geometry evidence.
     private(set) var hasExplicitUnits = true
-    /// 每扇门 / 开口连接的房间编号（升序；地图边上的门可能只连一个房间）
+    /// Room ids connected by each door / opening (ascending; a door on the map edge may connect only one room)
     public private(set) var doorRooms: [[Int]] = []
     public let doors: [MapRect]
     let walls: [MapRect]
     let wallMotionFaces: WallMotionFaces
 
-    private var label: [Int32]       // 房间编号，-1 = 不在任何房间里（墙缝、地图外、不可走单元）
-    private var door: [Int32]        // 门编号，-1 = 不是门洞
-    private var open: [Bool]         // 能走
+    private var label: [Int32]       // room id, -1 = not in any room (wall gaps, outside the map, non-walkable units)
+    private var door: [Int32]        // door id, -1 = not a doorway
+    private var open: [Bool]         // walkable
 
     public init(units: [MapUnit], doors: [MapRect], walls: [MapRect], obstacles: [ShelfRect],
                 obstaclePolygons: [[Point2]] = [], widthCm: Double, heightCm: Double, config: Config = .init()) {
@@ -71,27 +71,27 @@ public final class RoomGraph {
             obstaclePolygons: units.filter { !$0.isWalkable }.map(\.polygon) + obstaclePolygons,
             wallMargin: config.wallMarginCm, furnitureMargin: config.furnitureMarginCm)
 
-        // 1. 房间：格心在多边形里（重叠时先到先得）
+        // 1. Rooms: cell centre inside the polygon (first come first served on overlap)
         for (r, u) in walkUnits.enumerated() {
             forCells(in: bbox(u.polygon)) { k, p in
                 if label[k] < 0, pointInPolygon(p, u.polygon) { label[k] = Int32(r); open[k] = true }
             }
         }
-        // 2. 不可走单元、obstaclePolygons
+        // 2. Non-walkable units, obstaclePolygons
         let blockPolys = units.filter { $0.polygon.count >= 3 && !$0.isWalkable }.map(\.polygon) + obstaclePolygons.filter { $0.count >= 3 }
         for poly in blockPolys {
             forCells(in: bbox(poly)) { k, p in
                 if pointInPolygon(p, poly) { open[k] = false; label[k] = -1 }
             }
         }
-        // 3. 墙
+        // 3. Walls
         for w in walls {
             forCells(in: rectBox(w.center, w.width / 2 + config.wallMarginCm, w.thickness / 2 + config.wallMarginCm, w.rotationDeg)) { k, p in
                 if pointInRotatedRect(p, center: w.center, width: w.width, height: w.thickness,
                                       rotationDeg: w.rotationDeg, margin: config.wallMarginCm) { open[k] = false }
             }
         }
-        // 4. 门洞：压过墙
+        // 4. Doorways: override walls
         let minHalf = cellCm * 0.5 + 0.01
         for (d, dr) in doors.enumerated() {
             let hw = max(dr.width / 2 - config.doorInsetCm, minHalf)
@@ -103,7 +103,7 @@ public final class RoomGraph {
                 }
             }
         }
-        // 5. 家具：本体总是挡；放宽的边不压门洞
+        // 5. Furniture: the body always blocks; the widened edge does not override doorways
         let fm = config.furnitureMarginCm
         for o in obstacles {
             let r = o.rotation * Double.pi / 180
@@ -115,7 +115,7 @@ public final class RoomGraph {
                 if door[k] < 0 || pointInRotatedRect(p, center: c, width: o.width, height: o.height, rotationDeg: o.rotation) { open[k] = false }
             }
         }
-        // 6. 每扇门连接哪些房间：门洞格的房间编号；不到两个时在门矩形外再放宽两格找
+        // 6. Which rooms each door connects: room ids of doorway cells; with fewer than two, widen by two more cells outside the door rectangle
         var dr: [[Int]] = []
         for (d, dd) in doors.enumerated() {
             var s = Set<Int>()
@@ -135,12 +135,12 @@ public final class RoomGraph {
             dr.append(s.sorted())
         }
         doorRooms = dr
-        // 7. 没有墙的房间分界（开放式办公区）：房间扫描把一片开放空间切成了两个单元，分界上却没有墙也没有门。
-        //    有墙的地图（房间扫描）里，能不能过去由墙说了算：分界上两侧都能走的格子连成一段（≥ minOpenSeamCm）就当一扇
-        //    隐形的门。IMDF 地图没有墙、单元直接贴着，那里仍然只能经门换房间（不加隐形门）。
-        //    2026-11 办公室：R3 / R4 分界没有墙，人每天从那里走过，旧规则把跟着人的粒子全挡掉了（留一法回放误差 1.2 m → 4 m）。
+        // 7. Room boundaries without walls (open-plan offices): room scanning split one open space into two units with neither a wall nor a door on the boundary.
+        //    In maps with walls (room scans), walls decide passability: boundary cells walkable on both sides that form a run (≥ minOpenSeamCm) count as an
+        //    invisible door. IMDF maps have no walls and units touch directly; there rooms can still only change through doors (no invisible doors).
+        //    2026-11 office: the R3 / R4 boundary has no wall and people walk through it daily; the old rule blocked every particle following them (leave-one-out replay error 1.2 m → 4 m).
         if config.openSeams && !walls.isEmpty {
-            var seam = [Int32](repeating: -1, count: n)          // 分界格所属的房间对（下标进 pairs）
+            var seam = [Int32](repeating: -1, count: n)          // room pair of each boundary cell (index into pairs)
             var pairs: [[Int]] = []
             func pairId(_ a: Int, _ b: Int) -> Int32 {
                 let p = [min(a, b), max(a, b)]
@@ -163,7 +163,7 @@ public final class RoomGraph {
                     }
                 }
             }
-            // 同一房间对的分界格按 8 邻接连成段，够长的一段 = 一扇隐形门
+            // Boundary cells of the same room pair are joined into runs by 8-adjacency; a long enough run = one invisible door
             let minCells = max(Int((config.minOpenSeamCm / cellCm).rounded(.up)), 1)
             var visited = [Bool](repeating: false, count: n)
             for k0 in 0..<n where seam[k0] >= 0 && !visited[k0] {
@@ -180,7 +180,7 @@ public final class RoomGraph {
                         }
                     }
                 }
-                // 段长：分界两侧各一排格子，按格数的一半算
+                // Run length: one row of cells on each side of the boundary, so half the cell count
                 guard (comp.count + 1) / 2 >= minCells else { continue }
                 let id = Int32(dr.count)
                 dr.append(pairs[Int(seam[k0])])
@@ -191,11 +191,11 @@ public final class RoomGraph {
         }
     }
 
-    /// 第 7 步加的隐形门（没有墙的房间分界）有几段；它们在 `doorRooms` 里排在真门后面（下标 ≥ `doors.count`）
+    /// Number of invisible doors added in step 7 (room boundaries without walls); they follow the real doors in `doorRooms` (index ≥ `doors.count`)
     public private(set) var openSeams = 0
 
-    /// 从地图建：单元用 `roomUnits`，门 = MapDoor + MapOpening，墙 = MapWall，家具 = 实体货架（房间扫描的家具）。
-    /// 没有任何单元时返回 nil（场地通道地图不用房间约束）。
+    /// Builds from the map: units from `roomUnits`, doors = MapDoor + MapOpening, walls = MapWall, furniture = physical shelves (room-scan furniture).
+    /// Returns nil without any units (venue aisle maps do not use room constraints).
     public convenience init?(map: StoreMap, config: Config = .init()) {
         let units = map.roomUnits
         guard units.contains(where: { $0.isWalkable && $0.polygon.count >= 3 }) else { return nil }
@@ -204,7 +204,7 @@ public final class RoomGraph {
         hasExplicitUnits = !map.units.isEmpty
     }
 
-    // MARK: 查询
+    // MARK: Queries
 
     func index(_ p: Point2) -> Int? {
         let x = p.x / cellCm, y = p.y / cellCm
@@ -212,13 +212,13 @@ public final class RoomGraph {
         return Int(y) * cols + Int(x)
     }
 
-    /// 第 k 格能不能走
+    /// Whether cell k is walkable
     public func isOpen(index k: Int) -> Bool { k >= 0 && k < open.count && open[k] }
     public func isOpen(_ p: Point2) -> Bool { index(p).map { open[$0] } ?? false }
 
-    /// p 所在格的房间编号（rooms 下标）；墙缝、地图外、不可走单元返回 nil
+    /// Room id (index into rooms) of the cell containing p; nil for wall gaps, outside the map and non-walkable units
     public func roomIndex(at p: Point2) -> Int? {
-        // 墙、家具挡住的格子（open = false）不算在房间里：墙 / 家具那几步没清 label（门的连通、最近房间还要用它）
+        // Cells blocked by walls and furniture (open = false) are not in a room: the wall / furniture steps do not clear label (door connectivity and nearest room still use it)
         guard let k = index(p), label[k] >= 0, open[k] else { return nil }
         return Int(label[k])
     }
@@ -226,7 +226,7 @@ public final class RoomGraph {
     private static let coastRoomCategories: Set<String> = ["room", "kitchen", "office", "conferenceroom"]
     private static let maxCoastRoomCoverage = 0.05
 
-    /// 只数中心落在房间可走范围内的原生磁格；插值跨门延伸的覆盖不算房间采集。
+    /// Counts only native field cells whose centres lie in the room's walkable area; coverage extended through doors by interpolation does not count as room survey.
     func unsurveyedRoomIndices(in field: MagneticFieldMap) -> Set<Int> {
         guard hasExplicitUnits else { return [] }
         var total = [Int](repeating: 0, count: rooms.count)
@@ -244,16 +244,16 @@ public final class RoomGraph {
         return Set(total.indices.filter { total[$0] > 0 && Double(mapped[$0]) <= Self.maxCoastRoomCoverage * Double(total[$0]) })
     }
 
-    /// p 所在格的房间 id（map.json 单元 id）
+    /// Room id (map.json unit id) of the cell containing p
     public func roomId(at p: Point2) -> String? { roomIndex(at: p).map { rooms[$0].id } }
 
-    /// p 所在格是哪扇门的门洞（doors 下标）
+    /// Which door's doorway the cell containing p belongs to (index into doors)
     public func doorIndex(at p: Point2) -> Int? {
         guard let k = index(p), door[k] >= 0 else { return nil }
         return Int(door[k])
     }
 
-    /// p 所在房间；p 在墙缝 / 门洞中间没有房间编号时，取 radiusCm 内格心最近的有房间编号的格子
+    /// Room containing p; when p is in a wall gap / doorway without a room id, take the nearest cell with a room id within radiusCm
     public func nearestRoomIndex(to p: Point2, radiusCm: Double) -> Int? {
         if let r = roomIndex(at: p) { return r }
         guard let k0 = index(Point2(min(max(p.x, 0), widthCm - 1), min(max(p.y, 0), heightCm - 1))) else { return nil }
@@ -272,17 +272,17 @@ public final class RoomGraph {
         return best
     }
 
-    /// 和房间 r 有门相通的房间编号（升序）
+    /// Room ids connected to room r by a door (ascending)
     public func neighbours(ofRoom r: Int) -> [Int] {
         var s = Set<Int>()
         for d in doorRooms where d.contains(r) { for x in d where x != r { s.insert(x) } }
         return s.sorted()
     }
 
-    /// 从 a 直线走到 b，是否「换了房间却没经过连接这两个房间的门洞」。
+    /// Whether walking straight from a to b "changes room without passing a doorway connecting the two rooms".
     ///
-    /// 每 1/4 格取一个点。每次房间编号变化（中间没编号的墙缝 / 门洞格跳过），要求从上一个房间的最后一个点
-    /// 到新房间的第一个点之间（含两端）碰到过一个门洞格，而且那扇门连着这两个房间（只连一个房间的门不挑）。
+    /// Takes a point every 1/4 cell. On every room id change (skipping wall gap / doorway cells without ids in between), a doorway cell must be touched between the last point of the previous room
+    /// and the first point of the new room (inclusive), and that door must connect the two rooms (doors connecting only one room are not strict).
     public func crossesWithoutDoor(from a: Point2, to b: Point2) -> Bool {
         guard let ka = index(a) else { return false }
         var last = Int(label[ka])
@@ -311,10 +311,10 @@ public final class RoomGraph {
         return false
     }
 
-    /// 从 a 直线走到 b，是否「换了房间却没经过连接这两个房间的门洞」。
+    /// Whether walking straight from a to b "changes room without passing a doorway connecting the two rooms".
     ///
-    /// 按经过顺序检查每一格。只擦到格角不算经过侧面的门。连续两个房间之间必须经过连接两者的门。
-    /// 两端之一在没有房间编号的门洞里时，也要核对门与房间的连接。
+    /// Checks every cell in order of traversal. Only grazing a cell corner does not count as passing a side door. Consecutive rooms must be passed through a door connecting them.
+    /// When either end is inside a doorway without a room id, the door's room connections are checked too.
     func routeCrossesWithoutDoor(from a: Point2, to b: Point2) -> Bool {
         guard let start = index(a) else {
             // With one mapped endpoint, trace from that endpoint in either direction.
@@ -329,7 +329,7 @@ public final class RoomGraph {
             target = clippedEndpoint(from: a, toward: b)
             guard let end = index(target), end != start else { return false }
         }
-        // 边缘门的房间信息可能不完整，沿用只认出 0 或 1 个房间时的宽松规则。
+        // Room information for edge doors may be incomplete; keep the lenient rule used when only 0 or 1 rooms are recognized.
         func connects(_ id: Int32, to room: Int32) -> Bool {
             let rooms = doorRooms[Int(id)]
             return rooms.count < 2 || rooms.contains(Int(room))
@@ -379,20 +379,20 @@ public final class RoomGraph {
         return Point2(min(max(inside.x + t * dx, 0), right), min(max(inside.y + t * dy, 0), bottom))
     }
 
-    // MARK: 内部
+    // MARK: Internals
 
     private func bbox(_ poly: [Point2]) -> (Double, Double, Double, Double) {
         (poly.map(\.x).min()!, poly.map(\.x).max()!, poly.map(\.y).min()!, poly.map(\.y).max()!)
     }
 
-    /// 旋转矩形（中心、半长 hw、半宽 hh、角度）的外包框
+    /// Bounding box of a rotated rectangle (centre, half length hw, half width hh, angle)
     private func rectBox(_ c: Point2, _ hw: Double, _ hh: Double, _ rotDeg: Double) -> (Double, Double, Double, Double) {
         let r = rotDeg * Double.pi / 180
         let ex = abs(cos(r)) * hw + abs(sin(r)) * hh, ey = abs(sin(r)) * hw + abs(cos(r)) * hh
         return (c.x - ex, c.x + ex, c.y - ey, c.y + ey)
     }
 
-    /// 对格心落在外包框里的格子（裁到地图内）调用 body(k, 格心)
+    /// Calls body(k, cell centre) for cells whose centres fall inside the bounding box (clipped to the map)
     private func forCells(in box: (Double, Double, Double, Double), _ body: (Int, Point2) -> Void) {
         let (minX, maxX, minY, maxY) = box
         guard minX.isFinite, maxX.isFinite, minY.isFinite, maxY.isFinite,

@@ -1,8 +1,8 @@
 import Foundation
 
-// MARK: - 地图
+// MARK: - Map
 
-/// 货架（地图元素 shapeType == "MapShelf"）。x/y/width/height 单位 cm，rotation 单位度。
+/// Shelf (map element shapeType == "MapShelf"). x/y/width/height in cm, rotation in degrees.
 public struct ShelfRect: Hashable {
     public var code: String
     public var x: Double
@@ -11,7 +11,7 @@ public struct ShelfRect: Hashable {
     public var height: Double
     public var rotation: Double
     public var subsection: Int
-    /// 实物高度（cm）。场地地图里没有（nil，3D 用统一的货架高度）；房间扫描出来的家具有。
+    /// Physical height (cm). Absent in venue maps (nil; 3D uses a uniform shelf height); present for furniture from room scans.
     public var heightCm: Double?
 
     public init(code: String, x: Double, y: Double, width: Double, height: Double, rotation: Double, subsection: Int = 1,
@@ -27,7 +27,7 @@ public struct ShelfRect: Hashable {
     }
 }
 
-/// 通道（地图元素 shapeType == "MapCross"）：中心线段 a→b，lineWidth 为通道宽度。单位 cm。
+/// Aisle (map element shapeType == "MapCross"): centre-line segment a→b, lineWidth is the aisle width. In cm.
 public struct CrossSegment: Hashable {
     public var code: String
     public var a: Point2
@@ -42,7 +42,7 @@ public struct CrossSegment: Hashable {
     }
 }
 
-/// 解析后的场地楼层地图。
+/// Parsed venue floor map.
 public struct StoreMap {
     public var mapId: Int?
     public var floorId: Int?
@@ -51,20 +51,20 @@ public struct StoreMap {
     public var height: Double
     public var shelves: [ShelfRect]
     public var crosses: [CrossSegment]
-    /// 其他元素（MapPillar 等）仅用于绘制：shapeType + 外接矩形
+    /// Other elements (MapPillar etc.), only for drawing: shapeType + bounding rectangle
     public var others: [(shapeType: String, x: Double, y: Double, width: Double, height: Double, rotation: Double)]
-    /// 能走的地面（多边形，cm）。房间扫描的地图没有通道，用它当可走区域；场地地图为空。
+    /// Walkable floor (polygons, cm). Room-scan maps have no aisles and use this as the walkable area; empty for venue maps.
     public var floor: [[Point2]] = []
-    /// 房间扫描的地图：ARKit 世界坐标（扫描时的、也是视觉特征地图的）→ 地图坐标。视觉重定位后直接用它算位置。
+    /// Room-scan maps: ARKit world coordinates (of the scan, and of the visual feature map) → map coordinates. Used directly to compute the position after visual relocalization.
     public var arAlign: MapARTransform?
-    /// 单元（房间 / 走廊 / 卫生间…，map.json 的 `units`）：id + IMDF 类别 + 地面多边形（cm）。
-    /// 没有 `units` 的地图（老的 IMDF 转换结果）为空，见 `roomUnits`。
+    /// Units (room / corridor / restroom…, `units` in map.json): id + IMDF category + floor polygon (cm).
+    /// Empty for maps without `units` (older IMDF conversions); see `roomUnits`.
     public var units: [MapUnit] = []
-    /// 不可走单元的多边形（map.json 的 `obstaclePolygons`：结构、设备间、非公共区…）
+    /// Polygons of non-walkable units (`obstaclePolygons` in map.json: structure, equipment rooms, non-public areas…)
     public var obstacleFloor: [[Point2]] = []
-    /// 地图原点累计平移了多少（cm，见 `MapFrameShift`）。会话里记着录制时的值，读会话时按差值换算地图坐标
+    /// Cumulative shift of the map origin (cm, see `MapFrameShift`). Sessions record the value at recording time; map coordinates are converted by the difference when reading
     public var originOffsetCm: Point2 = .zero
-    /// 基准 AR 坐标系的身份（扫描段注册表写入）；老地图没有
+    /// Identity of the reference AR frame (written by the scan registry); missing in old maps
     public var frameId: String?
 
     public init(mapId: Int? = nil, floorId: Int? = nil, floorName: String? = nil,
@@ -81,10 +81,10 @@ public struct StoreMap {
     }
 }
 
-/// 地图上的一个单元（房间、走廊…）。polygon 是地图坐标（cm）。
+/// One unit on the map (room, corridor…). polygon is in map coordinates (cm).
 public struct MapUnit: Hashable {
     public var id: String
-    /// IMDF unit category（room / walkway / restroom / structure …），小写
+    /// IMDF unit category (room / walkway / restroom / structure …), lowercase
     public var category: String
     public var name: String?
     public var polygon: [Point2]
@@ -99,7 +99,7 @@ public struct MapUnit: Hashable {
     public var isWalkable: Bool { IMDFUnitCategory.isWalkable(category) }
 }
 
-/// 墙 / 门 / 开口这类「中心 + 长度 + 厚度 + 方向」的矩形（cm，度；width 沿墙方向，thickness 垂直于墙）。
+/// Rectangles described by "centre + length + thickness + direction" such as walls / doors / openings (cm, degrees; width along the wall, thickness across it).
 public struct MapRect: Hashable {
     public var center: Point2
     public var width: Double
@@ -115,33 +115,33 @@ public struct MapRect: Hashable {
 }
 
 extension StoreMap {
-    /// 墙（MapWall）。只有房间扫描的地图有；IMDF 没有墙，单元边界就是墙。
+    /// Wall (MapWall). Only room-scan maps have walls; IMDF has none, unit boundaries are the walls.
     public var walls: [MapRect] {
         others.filter { $0.shapeType == "MapWall" }
             .map { MapRect(center: Point2($0.x, $0.y), width: $0.width, thickness: $0.height, rotationDeg: $0.rotation) }
     }
 
-    /// 门和开口（MapDoor、MapOpening）：房间之间能走过去的地方。
+    /// Doors and openings (MapDoor, MapOpening): where one can walk between rooms.
     public var doors: [MapRect] {
         others.filter { $0.shapeType == "MapDoor" || $0.shapeType == "MapOpening" }
             .map { MapRect(center: Point2($0.x, $0.y), width: $0.width, thickness: $0.height, rotationDeg: $0.rotation) }
     }
 
-    /// 房间约束用的单元：有 `units` 就用它；没有时（老的 IMDF 转换结果）把每块可走地面当一个 room，编号 F1、F2…
+    /// Units for room constraints: `units` when present; otherwise (older IMDF conversions) each walkable floor polygon becomes a room, numbered F1, F2…
     public var roomUnits: [MapUnit] {
         if !units.isEmpty { return units }
         return floor.enumerated().map { MapUnit(id: "F\($0.offset + 1)", category: "room", polygon: $0.element) }
     }
 }
 
-// MARK: - 指纹
+// MARK: - Fingerprints
 
-/// 指纹点上某货架（按 type 区分）的 RSSI 区间。
+/// RSSI interval of one shelf (distinguished by type) at a fingerprint point.
 public struct ShelfRange: Hashable {
     public var shelfCode: String
     public var minRSSI: Int
     public var maxRSSI: Int
-    /// 0 = 标签 / AP 侧上报，1 = 手机蓝牙扫描
+    /// 0 = reported by the tag / AP side, 1 = phone BLE scan
     public var type: Int
 
     public init(shelfCode: String, minRSSI: Int, maxRSSI: Int, type: Int) {
@@ -152,7 +152,7 @@ public struct ShelfRange: Hashable {
     }
 }
 
-/// 指纹点。x/y 单位 cm。
+/// Fingerprint point. x/y in cm.
 public struct FingerprintPoint: Hashable {
     public var id: String
     public var x: Double
@@ -171,9 +171,9 @@ public struct FingerprintPoint: Hashable {
     public var position: Point2 { Point2(x, y) }
 }
 
-// MARK: - 标签 / 商品
+// MARK: - Tags / products
 
-/// 标签。shelfCode 已规范化（见 StoreDataLoader.normalizeShelfCode）。
+/// Tag. shelfCode is normalised (see StoreDataLoader.normalizeShelfCode).
 public struct TagItem: Hashable {
     public var id: String
     public var shelfCode: String
@@ -197,7 +197,7 @@ public struct TagItem: Hashable {
     }
 }
 
-/// 商品及其所有标签位置（导航目标）。
+/// A product and all its tag positions (navigation targets).
 public struct GoodsItem: Hashable {
     public var sku: String
     public var itemName: String?
@@ -212,7 +212,7 @@ public struct GoodsItem: Hashable {
     }
 }
 
-// MARK: - 加载
+// MARK: - Loading
 
 public enum StoreDataError: Error, CustomStringConvertible {
     case invalidJSON(String)
@@ -220,49 +220,49 @@ public enum StoreDataError: Error, CustomStringConvertible {
 
     public var description: String {
         switch self {
-        case .invalidJSON(let s): return "JSON 解析失败：\(s)"
-        case .unsupportedFormat(let s): return "不支持的数据格式：\(s)"
+        case .invalidJSON(let s): return L("data.invalidJSON", "JSON parse error: {0}", s)
+        case .unsupportedFormat(let s): return L("data.unsupportedFormat", "Unsupported data format: {0}", s)
         }
     }
 }
 
-/// 场地数据文件解析。兼容几种格式：
-/// - 地图：{ width, height, mapElementList: [...] }，元素按 shapeType 区分
-/// - 指纹：[FingerprintPoint] 或 [{floorId, fingerprintList: [FingerprintPoint]}]，整体可能被再包一层 JSON 字符串
-/// - 标签：[TagItem]（扁平列表）或 [{sku, itemName, ean, eslPositionList: [...]}]（商品位置风格）
+/// Venue data file parsing. Several formats are accepted:
+/// - map: { width, height, mapElementList: [...] }, elements distinguished by shapeType
+/// - fingerprints: [FingerprintPoint] or [{floorId, fingerprintList: [FingerprintPoint]}], possibly wrapped once more in a JSON string
+/// - tags: [TagItem] (flat list) or [{sku, itemName, ean, eslPositionList: [...]}] (product-position style)
 public enum StoreDataLoader {
 
-    /// 货架编码规范化：含 "#" 时替换为 "_"，否则追加 "_1"。
+    /// Shelf code normalisation: replace "#" with "_" if present, otherwise append "_1".
     public static func normalizeShelfCode(_ code: String) -> String {
         code.contains("#") ? code.replacingOccurrences(of: "#", with: "_") : code + "_1"
     }
 
-    // MARK: 地图
+    // MARK: Map
 
-    /// 矩形元素的 (x, y) 指的是哪个点。
+    /// Which point of a rectangle element (x, y) refers to.
     ///
-    /// 地图数据是 Konva 风格：货架 / 桌台 / 方块的 (x, y) 是**矩形左上角**，
-    /// `rotation`（度，顺时针，y 向下）是**绕这个左上角**转；圆形和路点才是中心。
-    /// 用「中心」去解释它们，货架整体会偏出去、压到通道上（实测 67 m 通道被压住；
-    /// 按左上角解释，压住的长度是 0）。
+    /// Map data is Konva style: (x, y) of shelves / counters / blocks is the **top-left corner** of the rectangle,
+    /// and `rotation` (degrees, clockwise, y down) is **about that corner**; only circles and waypoints are centres.
+    /// Interpreting them as centres pushes whole shelves out onto the aisles (measured: 67 m of aisle covered;
+    /// with the top-left interpretation, 0).
     public enum RectAnchor {
         case center
         case topLeft
     }
 
-    /// 把「左上角 + 绕左上角旋转」的矩形换算成「中心 + 绕中心旋转」，模块内其余代码都按中心用。
+    /// Convert a "top-left + rotation about top-left" rectangle to "centre + rotation about centre"; the rest of the module uses centres.
     static func centerOfRect(x: Double, y: Double, width w: Double, height h: Double, rotationDeg: Double) -> Point2 {
         let r = rotationDeg * Double.pi / 180
-        let c = cos(r), s = sin(r)           // u = (c, s) 沿 width，v = (−s, c) 沿 height
+        let c = cos(r), s = sin(r)           // u = (c, s) along width, v = (−s, c) along height
         return Point2(x + c * w / 2 - s * h / 2, y + s * w / 2 + c * h / 2)
     }
 
-    /// 按左上角解释的「其他元素」类型（其余类型，如 Circle、MapRoadPoint，本来就是中心）。
+    /// "Other element" types interpreted by top-left corner (the rest, such as Circle and MapRoadPoint, are centres already).
     private static let topLeftOtherTypes: Set<String> = ["MapTableFeature", "Rect", "MapPillar"]
 
     public static func loadMap(_ data: Data, rectAnchor: RectAnchor = .topLeft) throws -> StoreMap {
         guard let root = try unwrap(data) as? [String: Any] else {
-            throw StoreDataError.unsupportedFormat("地图根节点不是对象")
+            throw StoreDataError.unsupportedFormat("map root is not an object")
         }
         let elements = root["mapElementList"] as? [[String: Any]] ?? []
         var shelves: [ShelfRect] = []
@@ -301,7 +301,7 @@ public enum StoreDataLoader {
                            floorName: root["floorName"] as? String,
                            width: num(root["width"]) ?? 0, height: num(root["height"]) ?? 0,
                            shelves: shelves, crosses: crosses, others: others)
-        // 房间扫描生成的地图：floorPolygons = [[x0, y0, x1, y1, …], …]（cm）
+        // Maps generated by room scans: floorPolygons = [[x0, y0, x1, y1, …], …] (cm)
         if let polys = root["floorPolygons"] as? [[Any]] {
             map.floor = polys.map { arr in
                 let v = arr.compactMap(num)
@@ -333,12 +333,12 @@ public enum StoreDataLoader {
         return map
     }
 
-    // MARK: 指纹
+    // MARK: Fingerprints
 
-    /// - Parameter floorId: 多楼层文件时只取该楼层；nil 表示全部合并。
+    /// - Parameter floorId: for multi-floor files take only this floor; nil merges all.
     public static func loadFingerprints(_ data: Data, floorId: Int? = nil) throws -> [FingerprintPoint] {
         guard let list = try unwrap(data) as? [[String: Any]] else {
-            throw StoreDataError.unsupportedFormat("指纹根节点不是数组")
+            throw StoreDataError.unsupportedFormat("fingerprint root is not an array")
         }
         var rawPoints: [[String: Any]] = []
         for item in list {
@@ -362,17 +362,17 @@ public enum StoreDataLoader {
         }
     }
 
-    // MARK: 标签 / 商品
+    // MARK: Tags / products
 
-    /// 读取标签列表（两种格式都返回扁平的标签列表）。
+    /// Read the tag list (both formats return a flat tag list).
     public static func loadTagItems(_ data: Data) throws -> [TagItem] {
         try loadGoods(data).flatMap(\.positions)
     }
 
-    /// 读取商品列表。扁平标签格式会按 sku 聚合（无 sku 的标签归入 sku = ""）。
+    /// Read the product list. The flat tag format is grouped by sku (tags without sku go to sku = "").
     public static func loadGoods(_ data: Data) throws -> [GoodsItem] {
         guard let list = try unwrap(data) as? [[String: Any]] else {
-            throw StoreDataError.unsupportedFormat("标签/商品根节点不是数组")
+            throw StoreDataError.unsupportedFormat("tag / product root is not an array")
         }
         var goods: [GoodsItem] = []
         var flat: [String: GoodsItem] = [:]
@@ -396,14 +396,14 @@ public enum StoreDataLoader {
         return goods + flatOrder.compactMap { flat[$0] }
     }
 
-    /// 标签 ID → 规范化货架编码。
+    /// Tag ID → normalised shelf code.
     public static func tagToShelf(_ items: [TagItem]) -> [String: String] {
         var m: [String: String] = [:]
         for e in items where !e.id.isEmpty { m[e.id] = e.shelfCode }
         return m
     }
 
-    // MARK: 内部
+    // MARK: Internals
 
     private static func tag(_ d: [String: Any], sku: String?, name: String?, ean: String?) -> TagItem? {
         guard let id = d["id"].map(str), !id.isEmpty else { return nil }
@@ -418,7 +418,7 @@ public enum StoreDataLoader {
                        ean: ean ?? (d["ean"] as? String))
     }
 
-    /// 解析 JSON；若结果是字符串（被再编码一层），继续解析一次。
+    /// Parse JSON; if the result is a string (encoded once more), parse it again.
     static func unwrap(_ data: Data) throws -> Any {
         var obj: Any
         do {
@@ -430,10 +430,10 @@ public enum StoreDataLoader {
             do {
                 obj = try JSONSerialization.jsonObject(with: inner, options: [.fragmentsAllowed])
             } catch {
-                throw StoreDataError.invalidJSON("内层 JSON：\(error.localizedDescription)")
+                throw StoreDataError.invalidJSON("inner JSON: \(error.localizedDescription)")
             }
         }
-        // 服务端统一信封：{ code, message, success, data: … }，data 可能又是 JSON 字符串。
+        // Server envelope: { code, message, success, data: … }; data may itself be a JSON string.
         if let dict = obj as? [String: Any], let inner = dict["data"],
            dict["success"] != nil || dict["code"] != nil || dict["message"] != nil {
             obj = inner
@@ -441,14 +441,14 @@ public enum StoreDataLoader {
                 do {
                     obj = try JSONSerialization.jsonObject(with: bytes, options: [.fragmentsAllowed])
                 } catch {
-                    throw StoreDataError.invalidJSON("data 字段里的 JSON：\(error.localizedDescription)")
+                    throw StoreDataError.invalidJSON("JSON in the data field: \(error.localizedDescription)")
                 }
             }
         }
         return obj
     }
 
-    /// 数字或数字字符串 → Double。
+    /// Number or numeric string → Double.
     static func num(_ v: Any?) -> Double? {
         switch v {
         case let n as NSNumber: return n.doubleValue
@@ -457,7 +457,7 @@ public enum StoreDataLoader {
         }
     }
 
-    /// 任意标量 → String（整数不带小数点）。
+    /// Any scalar → String (integers without a decimal point).
     static func str(_ v: Any) -> String {
         switch v {
         case let s as String: return s

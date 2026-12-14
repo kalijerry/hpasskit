@@ -1,43 +1,43 @@
 import Foundation
 
-/// 「涂色」式采集覆盖：采集时以当前位置为圆心画一个圆，走过的地方涂上颜色，目标是把整条通道
-/// 的宽度都涂满，而不是只走中心线。
+/// "Paint"-style survey coverage: during a survey a circle is drawn around the current position and walked areas get painted; the goal is to paint the full width of every aisle,
+/// not just walk the centre line.
 ///
-/// 为什么要涂满宽度：靠近钢货架，横着挪半米磁场就能差好几 µT。只采中间一条线，顾客贴着一边走时读数对不上图，
-/// 定位就会飘、会跳。涂满了，横向也有数据，横向位置也能分辨出来。
+/// Why paint the full width: near steel shelves, moving half a metre sideways can change the field by several µT. Surveying only the middle line means readings do not match the map when a customer walks along one side,
+/// and positioning drifts and jumps. With the width painted there is lateral data too, and lateral position becomes distinguishable.
 ///
-/// 网格默认 25 cm，只统计通道（地图 MapCross，按通道宽度）里的格子。每格记「走过几趟」：同一趟里连续涂到
-/// 同一格只算一次（离上次涂到这格走出 3 m 以上才算新的一趟）。
+/// The grid is 25 cm by default and only counts cells inside aisles (map MapCross, by aisle width). Each cell records "how many passes": painting the same cell repeatedly in one pass
+/// counts once (a new pass only after walking more than 3 m since the cell was last painted).
 public final class CoveragePaint {
     public let cellCm: Double
     public let cols: Int
     public let rows: Int
     public let crosses: [CrossSegment]
-    /// 圆圈半径（cm）
+    /// Circle radius (cm)
     public var radiusCm = 40.0
-    /// 同一格再涂一次要隔多远（cm，按路程）才算新的一趟
+    /// Distance walked (cm) before painting the same cell again counts as a new pass
     public var newPassCm = 300.0
 
-    /// 每格走过几趟（不在通道里的格子永远是 0）
+    /// Passes per cell (always 0 for cells outside aisles)
     public private(set) var counts: [UInt8]
-    /// 是否在通道里
+    /// Whether inside an aisle
     public let mask: [Bool]
     public let walkableCells: Int
     public private(set) var paintedCells = 0
-    /// 每条通道包含的格子（通道宽度以内）
+    /// Cells of each aisle (within the aisle width)
     private let corridorCells: [[Int32]]
     private var painted: [Int]
-    /// 每格上次被涂到时的路程（cm），判断是不是新的一趟；不存盘
+    /// Distance walked (cm) when each cell was last painted, to tell new passes apart; not saved
     private var lastPaintPath: [Float]
     private var path = 0.0
     private var lastP: Point2?
 
-    /// 有通道的范围（格子下标，含两端），画图时只画这一块
+    /// Range with aisles (cell indices, inclusive); only this part is drawn
     public let bbox: (i0: Int, j0: Int, i1: Int, j1: Int)
-    /// 改过就加一，界面据此决定要不要重画
+    /// Incremented on change; the UI uses it to decide whether to redraw
     public private(set) var revision = 0
 
-    /// 房间（没有通道）：用可走区域的格子当涂色范围，整个房间算一条「通道」。网格与 walkable 一致。
+    /// Rooms (no aisles): walkable cells are the paint area and the whole room counts as one "aisle". The grid matches walkable.
     public init(walkable w: WalkableMap) {
         cellCm = w.cellCm
         cols = w.cols
@@ -100,12 +100,12 @@ public final class CoveragePaint {
         bbox = bi1 >= 0 ? (bi0, bj0, bi1, bj1) : (0, 0, cols - 1, rows - 1)
     }
 
-    /// 在 p 处涂一圈。返回有没有新涂上的格子或新的一趟。
+    /// Paints a circle at p. Returns whether any new cell or new pass was painted.
     @discardableResult
     public func paint(at p: Point2) -> Bool {
         if let l = lastP {
             let d = p.distance(to: l)
-            path += d < 300 ? d : 0                   // 跳变（修正、重新定位）不算路程
+            path += d < 300 ? d : 0                   // jumps (corrections, relocalization) do not count as distance
         }
         lastP = p
         let r = radiusCm, r2 = r * r
@@ -131,21 +131,21 @@ public final class CoveragePaint {
         return changed
     }
 
-    /// 新的一段（新会话、修正位置）：下一次涂色不和上一个点连起来算路程
+    /// New stretch (new session, position correction): the next paint is not joined to the previous point for distance
     public func breakStroke() { lastP = nil }
 
     public var fraction: Double { walkableCells > 0 ? Double(paintedCells) / Double(walkableCells) : 0 }
     public var paintedAreaM2: Double { Double(paintedCells) * cellCm * cellCm / 10_000 }
     public var walkableAreaM2: Double { Double(walkableCells) * cellCm * cellCm / 10_000 }
 
-    /// 第 i 条通道涂了多少（0...1）
+    /// How much of aisle i is painted (0...1)
     public func fraction(corridor i: Int) -> Double {
         guard corridorCells.indices.contains(i), !corridorCells[i].isEmpty else { return 0 }
         let n = corridorCells[i].reduce(0) { $0 + (counts[Int($1)] > 0 ? 1 : 0) }
         return Double(n) / Double(corridorCells[i].count)
     }
 
-    /// p 所在的通道（通道宽度以内，取离中心线最近的）
+    /// Aisle containing p (within the aisle width; the one whose centre line is nearest)
     public func corridorIndex(at p: Point2) -> Int? {
         var best: (Int, Double)?
         for (i, c) in crosses.enumerated() where corridorCells.indices.contains(i) && !corridorCells[i].isEmpty {
@@ -159,7 +159,7 @@ public final class CoveragePaint {
         return best?.0
     }
 
-    /// 离 p 最近的没涂的格子中心（只在 maxCm 以内找）
+    /// Centre of the unpainted cell nearest p (searched only within maxCm)
     public func nearestUnpainted(from p: Point2, maxCm: Double = 5000) -> Point2? {
         let ci = Int(p.x / cellCm), cj = Int(p.y / cellCm)
         let maxR = Int(maxCm / cellCm)
@@ -167,7 +167,7 @@ public final class CoveragePaint {
             var best: (Point2, Double)?
             for j in (cj - r)...(cj + r) where j >= 0 && j < rows {
                 for i in (ci - r)...(ci + r) where i >= 0 && i < cols {
-                    guard abs(i - ci) == r || abs(j - cj) == r else { continue }   // 只看这一圈
+                    guard abs(i - ci) == r || abs(j - cj) == r else { continue }   // only this ring
                     let k = j * cols + i
                     guard mask[k], counts[k] == 0 else { continue }
                     let q = Point2((Double(i) + 0.5) * cellCm, (Double(j) + 0.5) * cellCm)
@@ -188,9 +188,9 @@ public final class CoveragePaint {
         revision += 1
     }
 
-    // MARK: 存盘
+    // MARK: Saving
 
-    /// 头：cols、rows、通道数（各 4 字节，小端），然后每格 1 字节。
+    /// Header: cols, rows, aisle count (4 bytes each, little-endian), then 1 byte per cell.
     public func serialized() -> Data {
         var d = Data()
         for v in [UInt32(cols), UInt32(rows), UInt32(crosses.count)] { withUnsafeBytes(of: v.littleEndian) { d.append(contentsOf: $0) } }
@@ -198,7 +198,7 @@ public final class CoveragePaint {
         return d
     }
 
-    /// 读回存盘的数据；尺寸或通道数不一致（换了地图）就不读，返回 false。
+    /// Reads back saved data; size or aisle count mismatch (map changed) reads nothing and returns false.
     @discardableResult
     public func load(_ d: Data) -> Bool {
         guard d.count == 12 + cols * rows else { return false }
@@ -211,7 +211,7 @@ public final class CoveragePaint {
         return true
     }
 
-    /// 合并另一份存盘的涂色（云端融合的、别的手机采的）：每格取走过趟数多的。尺寸或通道数不一致返回 false。
+    /// Merges another saved paint (fused in the cloud, collected by another phone): each cell takes the larger pass count. Returns false on size or aisle count mismatch.
     @discardableResult
     public func merge(_ d: Data) -> Bool {
         let other = CoveragePaint.counts(of: d, cols: cols, rows: rows, crosses: crosses.count)
@@ -222,10 +222,10 @@ public final class CoveragePaint {
         return true
     }
 
-    /// 一份存盘涂色的每格趟数（尺寸 / 通道数和本网格一致才返回）
+    /// Per-cell passes of a saved paint (returned only when size / aisle count match this grid)
     public func counts(of d: Data) -> [UInt8]? { CoveragePaint.counts(of: d, cols: cols, rows: rows, crosses: crosses.count) }
 
-    /// 两份存盘数据直接按格取大（不用建网格；头不一致就用 b）
+    /// Takes the per-cell maximum of two saved blobs directly (no grid needed; uses b when headers differ)
     public static func mergeSerialized(_ a: Data?, _ b: Data) -> Data {
         guard let a, a.count == b.count, a.prefix(12) == b.prefix(12) else { return b }
         var out = Data(b.prefix(12))
@@ -241,8 +241,8 @@ public final class CoveragePaint {
     }
 }
 
-/// 「方向图」：每条通道每 binCm 一段，两个方向各走过没有（和手机上 SurveyCoverage 同一套规则）。
-/// 云端按融合用上的轨迹算一份，打进地图包，手机重装后也能看到哪些路段只走了一个方向。
+/// "Direction map": for each aisle in binCm pieces, whether each of the two directions has been walked (same rules as SurveyCoverage on the phone).
+/// The cloud computes one from the tracks used in fusion and puts it in the map package, so after reinstalling the phone still shows which stretches were walked in one direction only.
 public enum DirectionCoverage {
     public struct File: Codable, Equatable {
         public var f: [[Int]]

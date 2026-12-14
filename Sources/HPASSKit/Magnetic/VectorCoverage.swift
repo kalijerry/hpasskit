@@ -1,13 +1,13 @@
 import Foundation
 
-/// 采集时「三轴磁图哪里还空着」：把涂色网格的每一格分成四类，给 2D / AR 画图和找下一个空白用。
+/// "Where the 3-axis magnetic map is still empty" during surveys: splits each cell of the paint grid into four classes, for the 2D / AR drawing and finding the next gap.
 ///
-/// 三轴磁图（`MagneticVectorField`）一格要至少两次不同的采集都走过才算有值；涂色只记「走过几趟」。
-/// 所以这里把两者合起来：
-/// - `covered`：地图包里的三轴磁图在这里有值（云端已确认，至少两次采集）
-/// - `pending`：三轴还没有，但上次云端融合之后本机又走过、累计已有两趟（等云端重新生成后多半会变绿）
-/// - `once`：走过，但三轴还不够（只一趟，或者两趟都是同一次采集、云端没认）→ 换一次采集再走一趟
-/// - `gap`：可走区域里完全没走过
+/// A cell of the 3-axis map (`MagneticVectorField`) has a value only after at least two different surveys walked it; paint only records "how many passes".
+/// So this combines the two:
+/// - `covered`: the map package's 3-axis map has a value here (confirmed in the cloud, at least two surveys)
+/// - `pending`: no 3-axis value yet, but the device walked here again after the last cloud fusion and has two passes in total (likely to turn green after the cloud regenerates)
+/// - `once`: walked, but not enough for 3-axis (only one pass, or both passes from the same survey, which the cloud does not accept) → walk it again in another survey
+/// - `gap`: never walked, inside the walkable area
 public enum VectorCoverage {
     public enum State: UInt8 {
         case outside = 0, gap, once, pending, covered
@@ -19,15 +19,15 @@ public enum VectorCoverage {
         public var onceM2 = 0.0
         public var gapM2 = 0.0
         public var totalM2: Double { coveredM2 + pendingM2 + onceM2 + gapM2 }
-        /// 三轴已覆盖的比例（0...1）
+        /// Fraction covered in 3-axis (0...1)
         public var coveredFraction: Double { totalM2 > 0 ? coveredM2 / totalM2 : 0 }
         public init() {}
     }
 
-    /// 每格的状态（和 `paint` 同一网格，行优先）。
+    /// State of each cell (same grid as `paint`, row-major).
     /// - Parameters:
-    ///   - cloud: 云端确认的每格趟数；nil = 没有云端涂色（这时只看本机趟数）
-    ///   - field: 地图包里的三轴磁图；nil = 包里没有（这时没有格子是 `covered`）
+    ///   - cloud: per-cell passes confirmed in the cloud; nil = no cloud paint (only device passes count then)
+    ///   - field: the map package's 3-axis map; nil = not in the package (then no cell is `covered`)
     public static func classify(paint: CoveragePaint, cloud: [UInt8]?, field: MagneticVectorField?) -> [State] {
         let n = paint.cols * paint.rows
         let cloud = cloud.flatMap { $0.count == n ? $0 : nil }
@@ -52,7 +52,7 @@ public enum VectorCoverage {
         return out
     }
 
-    /// 一格里取四个点（各四分之一处），至少两个点在三轴磁图有值才算覆盖。
+    /// Takes four points in a cell (at the quarter positions); the cell is covered when at least two of them have a 3-axis value.
     static func supported(_ f: MagneticVectorField, i: Int, j: Int, cellCm c: Double) -> Bool {
         var hits = 0
         for (dx, dy) in [(0.25, 0.25), (0.75, 0.25), (0.25, 0.75), (0.75, 0.75)] {
@@ -79,7 +79,7 @@ public enum VectorCoverage {
         return s
     }
 
-    /// 离 p 最近的还需要补的格子中心（`gap` 或 `once`），只在 maxCm 以内找；按圈往外找。
+    /// Centre of the nearest cell that still needs work (`gap` or `once`) within maxCm of p; searched ring by ring outwards.
     public static func nearestNeed(_ states: [State], cols: Int, rows: Int, cellCm: Double,
                                    from p: Point2, maxCm: Double = 3000) -> Point2? {
         guard states.count == cols * rows, cols > 0, rows > 0 else { return nil }

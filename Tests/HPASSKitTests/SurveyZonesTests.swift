@@ -2,7 +2,7 @@ import XCTest
 @testable import HPASSKit
 
 final class SurveyZonesTests: XCTestCase {
-    /// 20 条 40 m 长、2 m 宽的平行通道（每条三条走线 = 120 m），总 2.4 km，按 400 m 一块分
+    /// 20 parallel corridors, 40 m long and 2 m wide (three passes each = 120 m), 2.4 km total, split into 400 m zones
     func makeZones() -> (SurveyZones, CoveragePaint, [CrossSegment]) {
         let crosses = (0..<20).map { i in
             CrossSegment(code: "C\(i)", a: Point2(Double(i) * 500 + 300, 200), b: Point2(Double(i) * 500 + 300, 4200), lineWidth: 200)
@@ -22,10 +22,10 @@ final class SurveyZonesTests: XCTestCase {
 
     func testNextZoneFinishesStartedThenNeighbour() {
         let (zs, p, _) = makeZones()
-        // 什么都没采：离我最近的
+        // Nothing surveyed: the nearest one
         let near = zs.next(p, from: Point2(300, 200))
         XCTAssertEqual(zs.zone(near)?.corridors.contains("C0"), true)
-        // 把这块采一半：继续它
+        // Half of this zone surveyed: continue it
         guard let z = zs.zone(near) else { return XCTFail() }
         let lanes = zs.lanes(z)
         for l in lanes.prefix(lanes.count / 2) {
@@ -33,7 +33,7 @@ final class SurveyZonesTests: XCTestCase {
             for k in 0...40 { p.paint(at: l.a + (l.b - l.a) * (Double(k) / 40)) }
         }
         XCTAssertEqual(zs.next(p), z.id)
-        // 采完：下一块要挨着已采部分，并给出入口
+        // Done: the next zone must border the surveyed part and come with an entry point
         for l in lanes { p.breakStroke(); for k in 0...40 { p.paint(at: l.a + (l.b - l.a) * (Double(k) / 40)) } }
         XCTAssertTrue(zs.status(p).first { $0.id == z.id }!.done)
         guard let n = zs.next(p), let nz = zs.zone(n) else { return XCTFail() }
@@ -41,6 +41,6 @@ final class SurveyZonesTests: XCTestCase {
         let e = zs.entry(nz, paint: p)
         XCTAssertNotNil(e)
         let gap = nz.pieces.map { SurveyZones.segDist(e!, $0.a, $0.b) }.min()!
-        XCTAssertLessThan(gap, 800)      // 相邻：入口离新区域 < 8 m
+        XCTAssertLessThan(gap, 800)      // adjacent: entry point < 8 m from the new zone
     }
 }

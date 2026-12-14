@@ -1,6 +1,6 @@
 import Foundation
 
-/// 一条蓝牙读数（标签广播）：时间、标签编号、信号强度（dBm）。
+/// One Bluetooth reading (tag advertisement): time, tag id, signal strength (dBm).
 public struct BLESample {
     public var tMs: Int64
     public var id: String
@@ -8,34 +8,34 @@ public struct BLESample {
     public init(tMs: Int64, id: String, rssi: Double) { self.tMs = tMs; self.id = id; self.rssi = rssi }
 }
 
-/// 蓝牙自动指纹：建图采集时位置已知（ARKit + 贴通道），顺便录下周围标签的信号强度，自动生成指纹，不用人工打点。
+/// Automatic Bluetooth fingerprints: during map surveys the position is known (ARKit + aisle snapping), so nearby tag signal strengths are recorded along the way and fingerprints are generated automatically, with no manual point collection.
 ///
-/// 存两样东西：
-/// - **格子指纹**：每 2 m 一格，记每个标签在这格里的平均信号强度；
-/// - **标签位置**：每个标签按「在哪儿听到它最响」加权估出大致位置。
-/// 定位时取最近 3 秒听到的标签，两种方法都能给出位置的似然：格子指纹在采过的地方准，标签位置能外推到旁边没走过的地方。
-/// 给地磁粒子滤波当「粗定位」：冷启动几秒内把粒子圈到对的区域，地磁再精修。
+/// Two things are stored:
+/// - **cell fingerprints**: one cell per 2 m, holding each tag's mean signal strength in that cell;
+/// - **tag positions**: each tag's rough position, weighted by "where it is heard loudest".
+/// Positioning takes tags heard in the last 3 seconds; both methods give a position likelihood: cell fingerprints are accurate where surveyed, tag positions extrapolate to places nearby that were not walked.
+/// Used as "coarse positioning" for the magnetic particle filter: within seconds of a cold start it corrals particles into the right area, and magnetics refine.
 public struct BLEFingerprintMap: Codable {
     public struct Cell: Codable {
         public var x: Double
         public var y: Double
-        /// 标签 → 平均信号强度
+        /// Tag → mean signal strength
         public var tags: [String: Double]
         public var samples: Int
     }
     public struct Tag: Codable {
         public var x: Double
         public var y: Double
-        /// 听到过的最强信号
+        /// Strongest signal ever heard
         public var maxRssi: Double
         public var samples: Int
     }
 
-    /// 学到的「信号 → 人离标签最远多少」的一档：平均信号 ≥ minRssi（dBm）时，范围 rangeCm。
+    /// One learned band of "signal → maximum distance from the tag": for mean signal ≥ minRssi (dBm), range rangeCm.
     public struct RangeBin: Codable, Equatable {
         public var minRssi: Double
         public var rangeCm: Double
-        /// 这一档用了多少条读数
+        /// Number of readings used for this band
         public var samples: Int
         public init(minRssi: Double, rangeCm: Double, samples: Int) { self.minRssi = minRssi; self.rangeCm = rangeCm; self.samples = samples }
     }
@@ -43,24 +43,24 @@ public struct BLEFingerprintMap: Codable {
     public var cellCm: Double
     public var cells: [Cell]
     public var tags: [String: Tag]
-    /// 本场地学到的标签范围（建图数据：每档信号下，建图轨迹位置到学到的标签位置距离的 P90），按 minRssi 从强到弱排。
-    /// nil = 没学（用 BLEAssist 的固定表）。标签位置表（人工打点）合成的底图不带这个，照旧用固定表。
+    /// Tag ranges learned at this venue (mapping data: per signal band, P90 of the distance from mapping track positions to learned tag positions), ordered by minRssi from strong to weak.
+    /// nil = not learned (use BLEAssist's fixed table). Base maps synthesized from the tag location table (manual points) do not carry this and use the fixed table.
     public var learnedRanges: [RangeBin]? = nil
 
     public var isEmpty: Bool { cells.isEmpty }
 
-    /// 平均信号 rssi（dBm）→ 人离标签最远多少（cm）。有学到的范围就用学到的，否则 nil（调用方用固定表）。
+    /// Mean signal rssi (dBm) → maximum distance from the tag (cm). Uses learned ranges when available, otherwise nil (caller uses the fixed table).
     public func learnedRangeCm(_ rssi: Double) -> Double? {
         guard let bins = learnedRanges, !bins.isEmpty else { return nil }
         if let b = bins.first(where: { rssi >= $0.minRssi }) { return b.rangeCm }
         return nil
     }
 
-    /// 学标签范围：每条是「某格里某个标签的平均信号、格子中心到学到的标签位置的距离、读数条数」，
-    /// 按信号分档、按读数条数加权取分位。一档读数少于 minSamples 不单独成档（并进更弱的一档）；信号越弱范围不会越小。
+    /// Learns tag ranges: each entry is "a tag's mean signal in a cell, distance from cell centre to the learned tag position, reading count",
+    /// banded by signal and taking a reading-weighted quantile. A band with fewer than minSamples readings is not a band of its own (merged into the next weaker one); weaker signals never get a smaller range.
     /// - Parameters:
-    ///   - edges: 分档的下界（dBm，从强到弱）；比最后一个还弱的不学（用固定表）
-    ///   - quantile: 取哪个分位（默认 P90）
+    ///   - edges: lower bounds of the bands (dBm, strong to weak); anything weaker than the last is not learned (fixed table)
+    ///   - quantile: which quantile to take (P90 by default)
     public static func learnRanges(_ obs: [(distanceCm: Double, rssi: Double, n: Int)],
                                    edges: [Double] = [-60, -65, -70, -75, -80, -85, -90],
                                    quantile: Double = 0.9, marginCm: Double = 0, minSamples: Int = 200) -> [RangeBin]? {
@@ -82,17 +82,17 @@ public struct BLEFingerprintMap: Codable {
             pending = []
         }
         guard !out.isEmpty else { return nil }
-        // 弱信号的范围不小于强信号的
+        // Weak signal ranges are no smaller than strong ones
         for i in out.indices.dropFirst() { out[i].rangeCm = max(out[i].rangeCm, out[i - 1].rangeCm) }
         return out
     }
 
-    /// 用来匹配的观测：只取最强的 K 个、且强于 minRssi 的
+    /// Observations used for matching: only the strongest K above minRssi
     public static func strongest(_ obs: [String: Double], k: Int = 12, minRssi: Double = -95) -> [(String, Double)] {
         Array(obs.filter { $0.value >= minRssi }.sorted { $0.value > $1.value }.prefix(k))
     }
 
-    /// 格子指纹的对数似然（越大越像）。观测到的强标签在这格里没出现过要扣分（越强扣得越多）。
+    /// Log likelihood of a cell fingerprint (larger is more similar). A strong observed tag absent from this cell is penalized (more for stronger signals).
     public func cellLogLikelihood(_ c: Cell, _ obs: [(String, Double)], sigma: Double = 7) -> Double {
         var ll = 0.0
         for (id, r) in obs {
@@ -107,7 +107,7 @@ public struct BLEFingerprintMap: Codable {
         return ll
     }
 
-    /// 按格子指纹估位置：所有格子按似然做 softmax，取加权平均（只看最好的几格附近）。
+    /// Position from cell fingerprints: softmax over all cells by likelihood, weighted mean (only around the best few cells).
     public func estimateByCells(_ obsAll: [String: Double]) -> (position: Point2, spreadCm: Double)? {
         let obs = Self.strongest(obsAll)
         guard obs.count >= 3, !cells.isEmpty else { return nil }
@@ -122,7 +122,7 @@ public struct BLEFingerprintMap: Codable {
         return (p, (v / w).squareRoot())
     }
 
-    /// 按标签位置估：听到的最强几个标签的位置，按信号强度加权平均。
+    /// Position from tag positions: positions of the strongest few heard tags, weighted by signal strength.
     public func estimateByTags(_ obsAll: [String: Double], k: Int = 6) -> (position: Point2, spreadCm: Double)? {
         let obs = Self.strongest(obsAll, k: k).compactMap { o in tags[o.0].map { ($0, o.1) } }
         guard obs.count >= 2 else { return nil }
@@ -134,7 +134,7 @@ public struct BLEFingerprintMap: Codable {
         return (p, max((v / w).squareRoot(), 200))
     }
 
-    /// 合起来的粗定位：两种都有时按各自的离散度加权
+    /// Combined coarse position: when both are available, weighted by their respective spreads
     public func estimate(_ obs: [String: Double]) -> (position: Point2, spreadCm: Double)? {
         let a = estimateByCells(obs), b = estimateByTags(obs)
         switch (a, b) {
@@ -149,23 +149,23 @@ public struct BLEFingerprintMap: Codable {
     }
 }
 
-/// 从建图采集会话攒蓝牙指纹（位置用 SurveyMapBuilder 对齐、贴好通道的轨迹）。
+/// Accumulates Bluetooth fingerprints from mapping survey sessions (positions from the track aligned and aisle-snapped by SurveyMapBuilder).
 public final class BLEFingerprintBuilder {
     public let cellCm: Double
     private var cells: [Int: (x: Double, y: Double, n: Int, tags: [String: (n: Int, sum: Double)])] = [:]
     private var tagAcc: [String: (w: Double, x: Double, y: Double, maxR: Double, n: Int)] = [:]
-    /// 每个标签「听到它的位置」的二阶矩（强信号加权）：固定的标签只在一小片区域里听得到，
-    /// 跟着人走的手机、手表到哪儿都一样响，范围会大得离谱 → 不当标签用
+    /// Second moment of "where each tag is heard" (weighted towards strong signals): a fixed tag is heard only in a small area,
+    /// while phones and watches carried by people are equally loud everywhere and get an absurdly large range → not used as tags
     private var tagSpread: [String: (w: Double, xx: Double, yy: Double)] = [:]
     private let cols: Int
-    /// 标签名单（后台系统导出的标签 ID）。给了就只收名单里的
+    /// Tag list (tag IDs exported from the back-office system). When given, only listed tags are collected
     public var whitelist: Set<String>?
-    /// 听到范围（强信号位置的标准差）超过这个（cm）就认为不是固定设备
+    /// A heard range (std dev of strong-signal positions) above this (cm) means not a fixed device
     public var maxSpreadCm = 1500.0
-    /// 生成时顺便学本场地的标签范围（BLEFingerprintMap.learnedRanges）
+    /// Also learn this venue's tag ranges when generating (BLEFingerprintMap.learnedRanges)
     public var learnRanges = true
 
-    /// 累积状态（增量建图时存盘，下次接着加）
+    /// Accumulation state (saved for incremental building, continued next time)
     public struct State: Codable {
         public struct CellAcc: Codable { var x: Double; var y: Double; var n: Int; var tagN: [String: Int]; var tagSum: [String: Double] }
         public struct TagAcc: Codable { var w: Double; var x: Double; var y: Double; var maxR: Double; var n: Int }
@@ -198,7 +198,7 @@ public final class BLEFingerprintBuilder {
         cols = max(Int((widthCm / cellCm).rounded(.up)), 1)
     }
 
-    /// 只要标签读数，强度在 −100 dBm 以上
+    /// Only tag readings, with strength above −100 dBm
     public func add(position p: Point2, id: String, rssi: Double) {
         guard rssi >= -100, rssi < 0, p.x >= 0, p.y >= 0 else { return }
         if let wl = whitelist, !wl.contains(id) { return }
@@ -210,7 +210,7 @@ public final class BLEFingerprintBuilder {
         t.n += 1; t.sum += rssi
         c.tags[id] = t
         cells[k] = c
-        // 标签位置：强信号权重大（-60 dBm 比 -90 dBm 大 1000 倍）
+        // Tag positions: strong signals weigh more (-60 dBm is 1000× -90 dBm)
         let w = pow(10, (rssi + 100) / 10)
         var a = tagAcc[id] ?? (0, 0, 0, -200, 0)
         a.w += w; a.x += w * p.x; a.y += w * p.y; a.maxR = max(a.maxR, rssi); a.n += 1
@@ -222,7 +222,7 @@ public final class BLEFingerprintBuilder {
         }
     }
 
-    /// 一个会话：蓝牙读数按时间插值到轨迹上（离最近的轨迹点超过 0.5 s 的不要）
+    /// One session: Bluetooth readings interpolated onto the track by time (dropped when more than 0.5 s from the nearest track point)
     public func add(samples: [BLESample], track: [(tMs: Int64, p: Point2)]) -> Int {
         guard track.count >= 2 else { return 0 }
         let times = track.map(\.tMs)
@@ -242,19 +242,19 @@ public final class BLEFingerprintBuilder {
 
     public var sampleCount: Int { cells.values.reduce(0) { $0 + $1.n } }
 
-    /// 强信号（≥ −85 dBm）出现位置的标准差（cm）；强读数少于 5 次不判断
+    /// Std dev (cm) of positions where strong signals (≥ −85 dBm) occur; not judged with fewer than 5 strong readings
     public func spreadCm(_ id: String) -> Double? {
         guard let sp = tagSpread[id], sp.w >= 5, let a = tagAcc[id] else { return nil }
-        // 用同一批强读数的均值近似：E[x²] − E[x]²（均值用加权中心，偏差不大）
+        // Approximated with the mean of the same strong readings: E[x²] − E[x]² (weighted centre as the mean; small bias)
         let mx = a.x / a.w, my = a.y / a.w
         let vx = max(sp.xx / sp.w - mx * mx, 0), vy = max(sp.yy / sp.w - my * my, 0)
         return (vx + vy).squareRoot()
     }
 
-    /// 被当成「不是固定设备」丢掉的
+    /// Dropped as "not a fixed device"
     public var rejectedMoving: [String] { tagAcc.keys.filter { (spreadCm($0) ?? 0) > maxSpreadCm } }
 
-    /// 从文本里找标签 ID（XX-XX-XX-XX），给名单用：CSV、TXT、后台系统导出的表格另存为 CSV 都行
+    /// Finds tag IDs (XX-XX-XX-XX) in text for the tag list: CSV, TXT, or back-office spreadsheets saved as CSV all work
     public static func parseIdList(_ text: String) -> Set<String> {
         var out = Set<String>()
         let pattern = try! NSRegularExpression(pattern: "\\b[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}-[0-9A-Fa-f]{2}\\b")
@@ -271,7 +271,7 @@ public final class BLEFingerprintBuilder {
         }.sorted { ($0.y, $0.x) < ($1.y, $1.x) }
         var tags: [String: BLEFingerprintMap.Tag] = [:]
         for (id, a) in tagAcc where a.w > 0 {
-            if let sp = spreadCm(id), sp > maxSpreadCm { continue }   // 到哪儿都听得到：多半是跟着人走的设备
+            if let sp = spreadCm(id), sp > maxSpreadCm { continue }   // heard everywhere: most likely a device carried by someone
             tags[id] = .init(x: a.x / a.w, y: a.y / a.w, maxRssi: a.maxR, samples: a.n)
         }
         var m = BLEFingerprintMap(cellCm: cellCm, cells: cs, tags: tags)
@@ -290,7 +290,7 @@ public final class BLEFingerprintBuilder {
 }
 
 extension SurveySessionLoader {
-    /// 读会话里的 ble.csv（只要有标签编号的行）。没有这个文件返回空。
+    /// Reads a session's ble.csv (only rows with a tag id). Returns empty when the file is missing.
     public static func loadBLE(_ dir: URL) -> [BLESample] {
         guard let text = try? String(contentsOf: dir.appendingPathComponent("ble.csv"), encoding: .utf8) else { return [] }
         var out: [BLESample] = []

@@ -1,14 +1,14 @@
 import Foundation
 
-/// 在场地地图的货架矩形上做射线投射：从某个位置沿某个方向，多远会撞到货架。
+/// Ray casting against shelf rectangles in the venue map: from a position along a direction, how far until a shelf is hit.
 ///
-/// 用来预测 LiDAR / 深度相机应该在通道左右两侧测到多远的货架，与实测对比，
-/// 得到「通道里横向在哪」这条很强的观测。货架用 `StoreMap.shelves`（中心 + 旋转，
-/// 已由 `StoreDataLoader` 把左上角锚点换算好）。
-/// 非线程安全；构造之后是只读的，可在多个线程同时查询。
+/// Used to predict how far LiDAR / the depth camera should see shelves on the left and right of an aisle, and compare with measurements,
+/// giving a strong observation of "where across the aisle we are". Shelves come from `StoreMap.shelves` (centre + rotation,
+/// with the top-left anchor already converted by `StoreDataLoader`).
+/// Not thread-safe to build; read-only after construction and can be queried from several threads at once.
 public final class ShelfRaycaster {
     private struct Box {
-        var cx, cy, hw, hh, c, s: Double       // u = (c, s) 沿 width，v = (−s, c) 沿 height
+        var cx, cy, hw, hh, c, s: Double       // u = (c, s) along width, v = (−s, c) along height
     }
 
     private let boxes: [Box]
@@ -16,7 +16,7 @@ public final class ShelfRaycaster {
     private let cols: Int, rows: Int
     private let grid: [[Int32]]
 
-    /// - Parameter excludingCodePrefixes: 编码以这些前缀开头的货架不参与（例如不是实物的虚拟货架）。
+    /// - Parameter excludingCodePrefixes: shelves whose code starts with these prefixes are left out (e.g. virtual shelves that are not physical).
     public init(shelves: [ShelfRect], widthCm: Double, heightCm: Double,
                 excludingCodePrefixes: [String] = [], cellCm: Double = 200) {
         cell = cellCm
@@ -41,8 +41,8 @@ public final class ShelfRaycaster {
 
     public var shelfCount: Int { boxes.count }
 
-    /// 从 p 沿 `angleRad`（地图系，0 = +y，dx = sin，dy = cos）射出去，到最近货架的距离（cm）。
-    /// `maxCm` 内没有撞到返回 nil；起点就在货架里返回 0。
+    /// Distance (cm) from p along `angleRad` (map frame, 0 = +y, dx = sin, dy = cos) to the nearest shelf.
+    /// Returns nil with no hit within `maxCm`; 0 when the start is inside a shelf.
     public func distance(from p: Point2, angleRad: Double, maxCm: Double) -> Double? {
         let dx = sin(angleRad), dy = cos(angleRad)
         var best: Double?
@@ -59,14 +59,14 @@ public final class ShelfRaycaster {
                     }
                 }
             }
-            if let b = best, b <= t { break }          // 已经找到比当前采样点更近的命中，后面的格子不可能更近
+            if let b = best, b <= t { break }          // already found a hit closer than the current sample; later cells cannot be closer
             t += step
         }
         return best
     }
 
-    /// 以 `headingRad` 面朝的方向行走时，左右两侧最近的货架距离。
-    /// 地图 y 向下，θ 增大 = 向左转，所以左手边方向是 θ + 90°。
+    /// Nearest shelf distance on the left and right when walking facing `headingRad`.
+    /// Map y points down and increasing θ turns left, so the left-hand direction is θ + 90°.
     public func lateral(from p: Point2, headingRad: Double, maxCm: Double = 500) -> (left: Double?, right: Double?) {
         (distance(from: p, angleRad: headingRad + Double.pi / 2, maxCm: maxCm),
          distance(from: p, angleRad: headingRad - Double.pi / 2, maxCm: maxCm))
@@ -93,11 +93,11 @@ public final class ShelfRaycaster {
     }
 }
 
-/// 一次横向距离观测：用深度相机量到的左右两侧货架距离。
+/// One lateral distance observation: shelf distances on the left and right measured by the depth camera.
 public struct LateralObservation {
     public var leftCm: Double?
     public var rightCm: Double?
-    /// 测量时的行进方向（地图系，0 = +y）。
+    /// Direction of travel when measuring (map frame, 0 = +y).
     public var headingRad: Double
 
     public init(leftCm: Double?, rightCm: Double?, headingRad: Double) {

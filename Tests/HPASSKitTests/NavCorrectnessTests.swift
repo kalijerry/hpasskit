@@ -1,7 +1,7 @@
 import XCTest
 @testable import HPASSKit
 
-/// 外部审查报告第一阶段的正确性问题 NAV-001～005：每个先复现原来的错误行为，再验证修复。
+/// Correctness issues NAV-001–005 from phase one of the external review: each first reproduces the original wrong behaviour, then verifies the fix.
 final class NavCorrectnessTests: XCTestCase {
 
     func testArrivalSightlineClipsARotatedShelfBetweenSamples() {
@@ -21,7 +21,7 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertFalse(planner.isLineClear(from: point(0, 0), to: point(0, 0)))
     }
 
-    // MARK: - NAV-001 地图几何指纹
+    // MARK: - NAV-001 Map geometry fingerprint
 
     private func baseMap() -> StoreMap {
         var m = StoreMap(width: 1000, height: 800,
@@ -35,7 +35,7 @@ final class NavCorrectnessTests: XCTestCase {
         return m
     }
 
-    /// 原来各处缓存的键（MagMapStore / MagneticEngine.navigate）：数量 + id
+    /// The keys previously used by caches (MagMapStore / MagneticEngine.navigate): count + id
     private func oldKeys(_ m: StoreMap) -> (crosses: Int, room: String, nav: String) {
         let units = m.roomUnits.filter { $0.isWalkable && $0.polygon.count >= 3 }
         return (m.crosses.count,
@@ -46,33 +46,33 @@ final class NavCorrectnessTests: XCTestCase {
     func testGeometryHashStableForSameGeometry() {
         XCTAssertEqual(baseMap().geometryHash, baseMap().geometryHash)
         var m = baseMap()
-        m.shelves[0].x += 1e-6       // 浮点噪声不算变化
+        m.shelves[0].x += 1e-6       // floating-point noise is not a change
         XCTAssertEqual(m.geometryHash, baseMap().geometryHash)
     }
 
     func testGeometryHashChangesWhenGeometryMovesButCountsDoNot() {
         let base = baseMap()
         var edits: [(String, StoreMap)] = []
-        var m = base; m.shelves[0].x += 200; edits.append(("挪货架", m))
-        m = base; m.shelves[0].rotation = 90; edits.append(("转货架", m))
-        m = base; m.others[1].x = 700; edits.append(("挪门", m))
-        m = base; m.others[0].y = 420; edits.append(("挪墙", m))
-        m = base; m.crosses[1].b = Point2(100, 700); edits.append(("改通道方向", m))
-        m = base; m.crosses[0].lineWidth = 200; edits.append(("改通道宽度", m))
-        m = base; m.units[0].polygon[2] = Point2(1000, 450); edits.append(("改房间多边形", m))
-        m = base; m.originOffsetCm = Point2(50, 0); edits.append(("平移原点", m))
-        m = base; m.arAlign = MapARTransform(pRef: .zero, aRef: .zero, phi: 0.1); edits.append(("改 AR 变换", m))
+        var m = base; m.shelves[0].x += 200; edits.append(("move shelf", m))
+        m = base; m.shelves[0].rotation = 90; edits.append(("rotate shelf", m))
+        m = base; m.others[1].x = 700; edits.append(("move door", m))
+        m = base; m.others[0].y = 420; edits.append(("move wall", m))
+        m = base; m.crosses[1].b = Point2(100, 700); edits.append(("change corridor direction", m))
+        m = base; m.crosses[0].lineWidth = 200; edits.append(("change corridor width", m))
+        m = base; m.units[0].polygon[2] = Point2(1000, 450); edits.append(("change room polygon", m))
+        m = base; m.originOffsetCm = Point2(50, 0); edits.append(("shift origin", m))
+        m = base; m.arAlign = MapARTransform(pRef: .zero, aRef: .zero, phi: 0.1); edits.append(("change AR transform", m))
         for (name, e) in edits {
-            // 复现：原来的键（数量 / id）完全没变 → 旧缓存继续用
+            // Reproduce: the original key (count / id) is unchanged → the old cache keeps being used
             XCTAssertEqual(oldKeys(e).crosses, oldKeys(base).crosses, name)
             XCTAssertEqual(oldKeys(e).room, oldKeys(base).room, name)
             XCTAssertEqual(oldKeys(e).nav, oldKeys(base).nav, name)
-            // 修复：几何指纹变了
+            // Fix: the geometry fingerprint changed
             XCTAssertNotEqual(e.geometryHash, base.geometryHash, name)
         }
     }
 
-    /// 挪了货架、数量不变：按新几何建的规划器给出不同的路线 —— 缓存键必须跟着变，否则导航用旧路
+    /// A moved shelf with the same count: a planner built on the new geometry gives a different route, so the cache key must change too, or navigation uses the old route
     func testMovedShelfChangesPlannedRouteWhileOldNavKeyDoesNot() {
         let crosses = [CrossSegment(code: "H0", a: Point2(100, 100), b: Point2(900, 100), lineWidth: 100),
                        CrossSegment(code: "H1", a: Point2(100, 500), b: Point2(900, 500), lineWidth: 100),
@@ -81,7 +81,7 @@ final class NavCorrectnessTests: XCTestCase {
         let a = StoreMap(width: 1000, height: 600,
                          shelves: [ShelfRect(code: "S", x: 500, y: 160, width: 300, height: 60, rotation: 0)], crosses: crosses)
         var b = a
-        b.shelves[0].y = 440                                      // 货架挪到下面那条通道边上
+        b.shelves[0].y = 440                                      // shelf moved to the edge of the corridor below
         XCTAssertEqual(oldKeys(a).nav, oldKeys(b).nav)
         XCTAssertNotEqual(a.geometryHash, b.geometryHash)
         let target = Point2(500, b.shelves[0].y)
@@ -91,13 +91,13 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertEqual(rb.targetPoints.first!.y, 500, accuracy: 1)
     }
 
-    /// 定位进行中地图改了（走廊尽头新加了一面墙）：粒子滤波换上新可走区域，之后不能再穿过去；
-    /// 原来定位器在开始时拿走可走区域，一直用旧的
+    /// The map changes during positioning (a new wall at the end of the corridor): the particle filter takes the new walkable area and can no longer pass through;
+    /// previously the localizer took the walkable area at start and kept using the old one
     func testRunningLocalizerPicksUpNewGeometry() {
         let field = Self.emptyField(w: 3000, h: 400)
         let open = WalkableMap(crosses: [CrossSegment(code: "C", a: Point2(0, 200), b: Point2(3000, 200), lineWidth: 300)],
                                widthCm: 3000, heightCm: 400)
-        // 新地图：走廊只到 x = 1200
+        // New map: the corridor ends at x = 1200
         let short = WalkableMap(crosses: [CrossSegment(code: "C", a: Point2(0, 200), b: Point2(1200, 200), lineWidth: 300)],
                                 widthCm: 3000, heightCm: 400)
         var cfg = MagneticConfig()
@@ -105,19 +105,19 @@ final class NavCorrectnessTests: XCTestCase {
         func run(replace: Bool) -> MagneticEstimate {
             let loc = MagneticLocalizer(field: field, walkable: open, config: cfg, seed: 4)
             loc.reset(start: Point2(400, 200), spreadCm: 30)
-            for _ in 0..<10 { loc.step(delta: Point2(50, 0), feature: nil) }      // 走到 x ≈ 900
+            for _ in 0..<10 { loc.step(delta: Point2(50, 0), feature: nil) }      // walk to x ≈ 900
             if replace { loc.replaceGeometry(walkable: short, raycaster: nil) }
             var e = loc.estimate()
-            for _ in 0..<20 { e = loc.step(delta: Point2(50, 0), feature: nil) }  // 再往前 10 m
+            for _ in 0..<20 { e = loc.step(delta: Point2(50, 0), feature: nil) }  // another 10 m forward
             return e
         }
-        XCTAssertGreaterThan(run(replace: false).position.x, 1500, "复现：旧可走区域，穿过新墙")
+        XCTAssertGreaterThan(run(replace: false).position.x, 1500, "reproduce: old walkable area, passes through the new wall")
         let e = run(replace: true)
-        XCTAssertLessThanOrEqual(e.position.x, 1400, "新墙挡住（走廊端头 1200 + 半宽 150 + 一格）")
+        XCTAssertLessThanOrEqual(e.position.x, 1400, "blocked by the new wall (corridor end 1200 + half-width 150 + one cell)")
         XCTAssertTrue(short.isWalkable(e.position))
     }
 
-    /// 换几何时落进新障碍物的粒子挪到最近的可走处
+    /// When the geometry changes, particles inside new obstacles move to the nearest walkable place
     func testReplaceGeometryMovesParticlesOutOfNewObstacles() {
         let field = Self.emptyField(w: 3000, h: 400)
         let open = WalkableMap(crosses: [CrossSegment(code: "C", a: Point2(0, 200), b: Point2(3000, 200), lineWidth: 300)],
@@ -131,9 +131,9 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertEqual(loc.walkable?.walkableCellCount, short.walkableCellCount)
     }
 
-    // MARK: - NAV-002 到达判定
+    // MARK: - NAV-002 Arrival
 
-    /// 两条平行通道 y = 100 / y = 300，中间一排货架（y 170～230，x 150～650），右端 x = 800 纵向通道连通
+    /// Two parallel aisles y = 100 / y = 300 with a row of shelves between (y 170–230, x 150–650), joined by a vertical corridor at x = 800
     private func aislePlanner() -> RoutePlanner {
         RoutePlanner(shelves: [ShelfRect(code: "Shelf-001", x: 400, y: 200, width: 500, height: 60, rotation: 0)],
                      crosses: [CrossSegment(code: "A", a: Point2(50, 100), b: Point2(800, 100), lineWidth: 100),
@@ -145,7 +145,7 @@ final class NavCorrectnessTests: XCTestCase {
         LocalizationFix(position: p, timestampMs: t, uncertaintyCm: unc, quality: q, source: .magnetic)
     }
 
-    /// 连续送 n 次（每 400 ms 一次），返回最后的判定
+    /// Feed n times (every 400 ms) and return the last verdict
     private func feed(_ policy: inout ArrivalPolicy, _ nav: NavigationSession, _ pts: [Point2],
                       unc: Double = 80, q: FixQuality = .reliable, t0: Int64 = 0) -> ArrivalPolicy.Reason {
         var r = ArrivalPolicy.Reason.confirming
@@ -166,8 +166,8 @@ final class NavCorrectnessTests: XCTestCase {
 
     func testArrivesWhenReallyAtTarget() {
         let pl = aislePlanner()
-        let nav = startNav(pl, target: Point2(300, 175), from: Point2(700, 100))   // 货架上靠 A 通道一侧的商品
-        XCTAssertEqual(nav.route!.targetPoints.first!.y, 100, accuracy: 1, "目标吸附到 A 通道")
+        let nav = startNav(pl, target: Point2(300, 175), from: Point2(700, 100))   // a product on the aisle-A side of the shelf
+        XCTAssertEqual(nav.route!.targetPoints.first!.y, 100, accuracy: 1, "target snapped to aisle A")
         var policy = ArrivalPolicy(lineClear: pl.isLineClear)
         let here = Array(repeating: Point2(310, 100), count: 4)
         XCTAssertEqual(feed(&policy, nav, here), .arrived)
@@ -180,13 +180,13 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertEqual(feed(&policy, nav, [Point2(310, 100)]), .confirming)
     }
 
-    /// 人站在货架背面（B 通道一侧），投影到路线终点 → 原来的规则（剩余 ≤ 120 cm）当场宣布到达
+    /// Standing behind the shelf (aisle-B side), projecting onto the route end → the original rule (remaining ≤ 120 cm) declared arrival on the spot
     func testBehindShelfDoesNotArrive() {
         let pl = aislePlanner()
         let nav = startNav(pl, target: Point2(300, 175), from: Point2(700, 100))
-        let behind = Point2(350, 235)                     // 货架另一侧，紧贴货架背面（货架 y 170～230）
+        let behind = Point2(350, 235)                     // other side of the shelf, right against its back (shelf y 170–230)
         let h = nav.onFix(fix(behind, t: 0))!
-        XCTAssertLessThanOrEqual(h.remainingDistance, 120, "复现：原规则会判到达")
+        XCTAssertLessThanOrEqual(h.remainingDistance, 120, "reproduce: the original rule would declare arrival")
         XCTAssertLessThanOrEqual(behind.distance(to: Point2(300, 100)), NavInstruction.arriveCm)
         var policy = ArrivalPolicy(lineClear: pl.isLineClear)
         let r = feed(&policy, nav, Array(repeating: behind, count: 6), t0: 400)
@@ -209,7 +209,7 @@ final class NavCorrectnessTests: XCTestCase {
         }
     }
 
-    /// 瞬间跳点：在目标和远处之间来回跳，永远凑不满连续确认
+    /// Instant jumps: bouncing between the target and far away never completes consecutive confirmation
     func testJumpingFixesDoNotArrive() {
         let pl = aislePlanner()
         let nav = startNav(pl, target: Point2(300, 175), from: Point2(700, 100))
@@ -219,19 +219,19 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertNotEqual(feed(&policy, nav, pts), .arrived)
     }
 
-    /// 规划器给的退化路线（没有有效目标 → 单点路线，剩余 0）：原规则当场到达
+    /// A degenerate route from the planner (no valid target → single-point route, remaining 0): the original rule arrived on the spot
     func testDegenerateRouteWithoutTargetNeverArrives() {
         let pl = aislePlanner()
         let r = pl.plan(from: Point2(300, 100), targets: [])!
         let h = pl.hint(for: Point2(300, 100), on: r)
-        XCTAssertEqual(h.remainingDistance, 0, "复现：原规则会判到达")
+        XCTAssertEqual(h.remainingDistance, 0, "reproduce: the original rule would declare arrival")
         var policy = ArrivalPolicy(lineClear: pl.isLineClear)
         for k in 0..<5 {
             XCTAssertEqual(policy.evaluate(fix: fix(Point2(300, 100), t: Int64(k) * 400), hint: h), .noTarget)
         }
     }
 
-    /// 不可达目标（通道图上不连通，没有栅格兜底）：路线里没有目标点，不到达
+    /// Unreachable target (disconnected in the corridor graph, no grid fallback): no target points in the route, no arrival
     func testUnreachableTargetNeverArrives() {
         let pl = RoutePlanner(shelves: [],
                               crosses: [CrossSegment(code: "A", a: Point2(0, 100), b: Point2(400, 100), lineWidth: 100),
@@ -246,12 +246,12 @@ final class NavCorrectnessTests: XCTestCase {
         }
     }
 
-    /// 隔墙：房间图里目标在墙另一边（直线 1 m，没有门）
+    /// Partition wall: in a room map the target is on the other side of a wall (1 m straight line, no door)
     func testAcrossWallDoesNotArrive() throws {
         let m = try RoomGraphTests.office()
-        guard let w = WalkableMap(roomsOf: m) else { return XCTFail("房间图") }
+        guard let w = WalkableMap(roomsOf: m) else { return XCTFail("room map") }
         let pl = RoutePlanner(map: m, walkable: w)
-        // 找一对直线距离 ≤ 120 cm、都可走、但不经门换房间的点
+        // Find a pair of points ≤ 120 cm apart in a straight line, both walkable, but changing rooms without a door
         var pair: (Point2, Point2)?
         outer: for y in stride(from: 25.0, to: m.height, by: 50) {
             for x in stride(from: 25.0, to: m.width, by: 50) {
@@ -259,19 +259,19 @@ final class NavCorrectnessTests: XCTestCase {
                 if w.isWalkable(a), w.isWalkable(b), w.rooms!.crossesWithoutDoor(from: a, to: b) { pair = (a, b); break outer }
             }
         }
-        guard let (a, b) = pair else { return XCTFail("测试地图里应该有隔墙的两点") }
+        guard let (a, b) = pair else { return XCTFail("the test map should have two points across a partition") }
         XCTAssertFalse(pl.isLineClear(from: a, to: b))
         let route = Route(nodes: [RouteNode(point: Point2(b.x + 300, b.y)),
                                   RouteNode(point: b, isTarget: true, distanceFromStart: 300)], length: 300)
         var h = pl.hint(for: a, on: route)
-        h.distanceToRoute = 0; h.remainingDistance = 0   // 投影落在终点（就算投影没问题也要挡住）
+        h.distanceToRoute = 0; h.remainingDistance = 0   // projection lands on the end (must be blocked even if the projection is fine)
         var policy = ArrivalPolicy(lineClear: pl.isLineClear)
         for k in 0..<5 {
             XCTAssertEqual(policy.evaluate(fix: fix(a, t: Int64(k) * 400), hint: h), .blocked)
         }
     }
 
-    // MARK: - NAV-003 后验航向
+    // MARK: - NAV-003 Posterior heading
 
     private static func emptyField(w: Double, h: Double) -> MagneticFieldMap {
         let cell = 50.0
@@ -281,8 +281,8 @@ final class NavCorrectnessTests: XCTestCase {
                                 sigmas: [MagneticFeature?](repeating: nil, count: cols * rows))
     }
 
-    /// 计步航向固定偏 +20°，人沿窄走廊 +x 走（真航向 90°）：走廊墙把偏差不对的粒子挡掉，位置被修正；
-    /// 修正后的航向也要跟着回到 ~90°，而不是继续报计步的 110°。
+    /// Step heading fixed +20° off while walking +x along a narrow corridor (true heading 90°): corridor walls remove particles with the wrong bias and the position is corrected;
+    /// the corrected heading must follow back to ~90° instead of reporting the step heading of 110°.
     func testPosteriorHeadingCorrectsFixedHeadingBias() {
         let walk = WalkableMap(crosses: [CrossSegment(code: "C", a: Point2(0, 200), b: Point2(6000, 200), lineWidth: 100)],
                                widthCm: 6000, heightCm: 400)
@@ -297,12 +297,12 @@ final class NavCorrectnessTests: XCTestCase {
         let d = Point2(sin(pdrHeading), cos(pdrHeading)) * 50
         var e = loc.estimate()
         for _ in 0..<60 { e = loc.step(delta: d, feature: nil) }           // 30 m
-        // 位置被走廊修正：还在走廊中线附近，且确实往 +x 走了
+        // Position corrected by the corridor: still near the centre line and really moved toward +x
         XCTAssertEqual(e.position.y, 200, accuracy: 60)
         XCTAssertGreaterThan(e.position.x, 2000)
-        // 复现：直接用计步航向，箭头偏 20°
+        // Reproduce: using the step heading directly, the arrow is 20° off
         XCTAssertEqual(pdrHeading * 180 / Double.pi, 110, accuracy: 1e-9)
-        // 修复：后验航向偏差 ≈ +20°，修正后 ≈ 90°
+        // Fix: posterior heading bias ≈ +20°, corrected ≈ 90°
         let b = try! XCTUnwrap(e.headingBiasRad)
         XCTAssertEqual(b * 180 / Double.pi, 20, accuracy: 6)
         let h = try! XCTUnwrap(e.correctedHeading(pdrHeadingRad: pdrHeading))
@@ -310,19 +310,19 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertFalse(e.headingMultimodal)
     }
 
-    /// 符号约定：修正后的航向 = 粒子实际推着走的方向（θ − b），不是 θ + b
+    /// Sign convention: corrected heading = the direction particles are actually pushed (θ − b), not θ + b
     func testCorrectedHeadingMatchesParticleMotionDirection() {
         var cfg = MagneticConfig()
         cfg.initialScaleSigma = 0; cfg.scaleWalkPerM = 0; cfg.headingBiasWalkDegPerM = 0
         cfg.positionNoiseFraction = 0; cfg.positionNoiseFloorCm = 0; cfg.convergedPositionNoiseFraction = 0
         let loc = MagneticLocalizer(field: Self.emptyField(w: 4000, h: 4000), config: cfg, seed: 2)
         loc.reset(start: Point2(2000, 2000), spreadCm: 1)
-        loc.carryModeChanged(spreadDeg: 1, centersDeg: [30], suppressLostCm: 0)   // 偏差集中在 +30°
+        loc.carryModeChanged(spreadDeg: 1, centersDeg: [30], suppressLostCm: 0)   // bias concentrated at +30°
         let theta = 0.3
         let before = loc.estimate().position
         let e = loc.step(delta: Point2(sin(theta), cos(theta)) * 100, feature: nil)
         let mv = e.position - before
-        let moved = atan2(mv.x, mv.y)                       // FusionTypes 约定：atan2(dx, dy)
+        let moved = atan2(mv.x, mv.y)                       // FusionTypes convention: atan2(dx, dy)
         let h = try! XCTUnwrap(e.correctedHeading(pdrHeadingRad: theta))
         var diff = abs(h - (moved < 0 ? moved + 2 * Double.pi : moved))
         diff = min(diff, 2 * Double.pi - diff)
@@ -330,7 +330,7 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertEqual(e.headingBiasRad! * 180 / Double.pi, 30, accuracy: 2)
     }
 
-    /// 航向多峰（±90° 两个假设）或整圆不确定：不给精确航向
+    /// Multimodal heading (two hypotheses ±90°) or full-circle uncertainty: no precise heading
     func testUncertainHeadingGivesNoArrow() {
         let loc = MagneticLocalizer(field: Self.emptyField(w: 2000, h: 2000), config: MagneticConfig(), seed: 5)
         loc.reset(start: Point2(1000, 1000), spreadCm: 50)
@@ -346,7 +346,7 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertNil(LocalizationFix.from(e, timestampMs: 0, pdrHeadingRad: 1, classifier: &cls).headingRad)
     }
 
-    // MARK: - NAV-004 定位质量
+    // MARK: - NAV-004 Positioning quality
 
     func testClassifierStates() {
         var c = FixQualityClassifier()
@@ -355,12 +355,12 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertEqual(c.classify(position: Point2(0, 0), timestampMs: 200, uncertaintyCm: 100, converged: true, roomOnly: true), .coarse)
         XCTAssertEqual(c.classify(position: Point2(0, 0), timestampMs: 300, uncertaintyCm: 100, converged: true), .reliable)
         XCTAssertEqual(c.classify(position: Point2(0, 0), timestampMs: 400, uncertaintyCm: 700, converged: true), .degraded)
-        XCTAssertEqual(c.classify(position: Point2(800, 0), timestampMs: 500, uncertaintyCm: 100, converged: true), .degraded, "跳点")
+        XCTAssertEqual(c.classify(position: Point2(800, 0), timestampMs: 500, uncertaintyCm: 100, converged: true), .degraded, "jump")
         XCTAssertEqual(c.classify(position: Point2(820, 0), timestampMs: 600, uncertaintyCm: 100, converged: true), .reliable)
         XCTAssertEqual(c.classify(position: Point2(820, 0), timestampMs: 700, uncertaintyCm: 100, converged: false), .lost)
     }
 
-    /// 网格通道：(100,100) 出发去 (900,500)，先沿 y=100 向右，在 x=900 右转
+    /// Grid corridors: from (100,100) to (900,500), first right along y=100, turn right at x=900
     private func gridNav() -> NavigationSession {
         var cfg = RoutePlannerConfig()
         cfg.offRouteDistanceCm = 300
@@ -376,33 +376,33 @@ final class NavCorrectnessTests: XCTestCase {
 
     func testCoarseAndSearchingFixesGiveNoTurnInstructions() {
         let nav = gridNav()
-        let near = Point2(800, 100)                          // 离右转 100 cm
-        XCTAssertNotEqual(nav.onFix(fix(near, t: 0)).map(\.direction), .straight, "reliable：出转向")
+        let near = Point2(800, 100)                          // 100 cm before the right turn
+        XCTAssertNotEqual(nav.onFix(fix(near, t: 0)).map(\.direction), .straight, "reliable: gives the turn")
         for q in [FixQuality.coarse, .searching, .lost] {
             let h = nav.onFix(fix(near, t: 0, q: q))!
             XCTAssertEqual(h.direction, .straight, "\(q)")
             XCTAssertEqual(h.quality, q)
-            XCTAssertFalse(NavInstruction.text(h).contains("转"), "\(q)：\(NavInstruction.text(h))")
+            XCTAssertFalse(NavInstruction.text(h).contains("turn"), "\(q): \(NavInstruction.text(h))")
         }
         let d = nav.onFix(fix(near, t: 0, q: .degraded))!
-        XCTAssertNotEqual(d.direction, .straight, "degraded 照常出转向")
+        XCTAssertNotEqual(d.direction, .straight, "degraded still gives turns")
     }
 
-    /// degraded / coarse 时脱线也不重新规划；reliable 连续脱线才换路
+    /// No re-planning when off route while degraded / coarse; only consecutive off-route while reliable changes the route
     func testDegradedFixesDoNotReplan() {
         let nav = gridNav()
         let route0 = nav.route!
-        let far = Point2(100, 500)                            // 离当前路线 400 cm
+        let far = Point2(100, 500)                            // 400 cm from the current route
         for k in 0..<6 {
             let h = nav.onFix(fix(far, t: Int64(k) * 400, q: .degraded))!
             XCTAssertFalse(h.isOffRoute)
         }
-        XCTAssertEqual(nav.route!.points, route0.points, "degraded 不换路")
+        XCTAssertEqual(nav.route!.points, route0.points, "degraded does not change the route")
         for k in 0..<3 { nav.onFix(fix(far, t: 4000 + Int64(k) * 400)) }
-        XCTAssertNotEqual(nav.route!.points, route0.points, "reliable 连续脱线才重新规划")
+        XCTAssertNotEqual(nav.route!.points, route0.points, "re-plan only after consecutive off-route while reliable")
     }
 
-    /// 还没路线（开始导航时没位置）时，没定到的位置不触发规划
+    /// Without a route yet (no position when navigation started), unfixed positions do not trigger planning
     func testSearchingFixDoesNotPlan() {
         let nav = NavigationSession(planner: aislePlanner())
         nav.start(targets: [Point2(300, 175)], from: nil)
@@ -412,43 +412,43 @@ final class NavCorrectnessTests: XCTestCase {
         XCTAssertNotNil(nav.route)
     }
 
-    // MARK: - NAV-005 过期磁场观测
+    // MARK: - NAV-005 Stale magnetic observations
 
     private let f1 = MagneticFeature(total: 45, vertical: 40, horizontal: 20)
     private let f2 = MagneticFeature(total: 50, vertical: 42, horizontal: 27)
 
-    /// 复现：原来「直接拿最新特征」的做法，磁力计停了以后每个 IMU 样本都还拿到同一个旧特征
+    /// Reproduce: the original "just take the latest feature" approach gives every IMU sample the same old feature after the magnetometer stops
     func testStaleFeatureNotReusedAfterSensorStops() {
-        var latest: MagneticFeature? = nil                    // 原来 App 里的 pipe.latest
+        var latest: MagneticFeature? = nil                    // the App's original pipe.latest
         var gate = MagObservationGate()
         latest = f1; gate.offer(f1, tMs: 1000)
         var oldUses = 0, newUses = 0
-        for t in stride(from: Int64(1010), through: 3000, by: 10) {   // 磁力计 1000 ms 之后停了，IMU 照常 100 Hz
+        for t in stride(from: Int64(1010), through: 3000, by: 10) {   // magnetometer stops after 1000 ms, IMU continues at 100 Hz
             if latest != nil { oldUses += 1 }
             if gate.current(at: t) != nil { newUses += 1 }
         }
-        XCTAssertEqual(oldUses, 200, "复现：旧特征被当成 2 秒的新证据")
-        XCTAssertEqual(newUses, 10, "修复：只在 100 ms 内用")
+        XCTAssertEqual(oldUses, 200, "reproduce: the old feature counted as 2 s of new evidence")
+        XCTAssertEqual(newUses, 10, "fix: used only within 100 ms")
         XCTAssertGreaterThan(gate.staleCount, 0)
     }
 
     func testOutOfOrderAndDuplicateObservationsRejected() {
         var gate = MagObservationGate()
         XCTAssertTrue(gate.offer(f1, tMs: 1000))
-        XCTAssertFalse(gate.offer(f2, tMs: 990), "乱序")
-        XCTAssertFalse(gate.offer(f2, tMs: 1000), "重复时间戳")
+        XCTAssertFalse(gate.offer(f2, tMs: 990), "out of order")
+        XCTAssertFalse(gate.offer(f2, tMs: 1000), "duplicate timestamp")
         XCTAssertEqual(gate.current(at: 1010), f1)
         XCTAssertEqual(gate.rejectedOutOfOrder, 2)
         XCTAssertEqual(gate.latest?.sequence, 1)
     }
 
-    /// 后台恢复：中间断了很久，恢复后的第一个新样本立刻能用；时钟错位（特征比 IMU 新太多）不用
+    /// Background resume: after a long gap the first new sample is usable immediately; clock skew (feature much newer than IMU) is not used
     func testBackgroundResumeAndClockSkew() {
         var gate = MagObservationGate()
         gate.offer(f1, tMs: 1000)
-        XCTAssertNil(gate.current(at: 60_000), "后台 1 分钟：旧特征作废")
+        XCTAssertNil(gate.current(at: 60_000), "1 minute in background: old feature void")
         gate.offer(f2, tMs: 60_005)
         XCTAssertEqual(gate.current(at: 60_010), f2)
-        XCTAssertNil(gate.current(at: 59_000), "特征比 IMU 新 1 s：时间戳乱了，不用")
+        XCTAssertNil(gate.current(at: 59_000), "feature 1 s newer than IMU: timestamps broken, not used")
     }
 }

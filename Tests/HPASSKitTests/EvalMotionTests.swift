@@ -1,10 +1,10 @@
 import XCTest
 @testable import HPASSKit
 
-/// 评估器的真实计步路径（SessionEvaluator .pdrIMU / hpass-eval --motion pdr-imu）：
-/// 测试会话只有 IMU（arkit_pose.csv 只有表头），运动来自 FusionEngine 的计步推算，配置和 App 实时定位页同一份（FusionEngine.live）。
+/// The evaluator's real step path (SessionEvaluator .pdrIMU / hpass-eval --motion pdr-imu):
+/// test sessions have IMU only (arkit_pose.csv is header-only); motion comes from FusionEngine step dead reckoning with the same config as the App's live positioning page (FusionEngine.live).
 final class EvalMotionTests: XCTestCase {
-    /// 20 m × 16 m 的空地图（一块可走地面）
+    /// An empty 20 m × 16 m map (one walkable floor)
     private func bigMap() throws -> StoreMap {
         let json = """
         {"width": 2000, "height": 1600, "mapElementList": [], "floorPolygons": [[0, 0, 2000, 0, 2000, 1600, 0, 1600]]}
@@ -12,7 +12,7 @@ final class EvalMotionTests: XCTestCase {
         return try StoreDataLoader.loadMap(Data(json.utf8))
     }
 
-    /// 建图：竖着来回扫 x = 200…1000（每 100 cm 一趟），y = 100…1500
+    /// Build: vertical sweeps back and forth over x = 200…1000 (one pass every 100 cm), y = 100…1500
     private var buildRoute: [Point2] {
         var w = [Point2(200, 100)]
         for (i, x) in stride(from: 200.0, through: 1000, by: 100).enumerated() {
@@ -22,10 +22,10 @@ final class EvalMotionTests: XCTestCase {
         return w
     }
 
-    /// 测试会话：手机平放、朝 +y 直走（1.8 Hz、峰峰约 4 m/s² → 约 0.62 m/步 ≈ 112 cm/s），磁场按真实位置取。
-    /// 写 imu.csv（50 Hz）、只有表头的 arkit_pose.csv / anchors.csv、truth.csv（10 Hz）
-    /// preroll：真值开始之前先录这么多秒「原地晃出步子」（像敲击、把手机放进口袋），这段位移不该推粒子
-    /// prerollYawRad：预滚的前一半时间里手机原地转过这么多（平放，陀螺 gz），像敲完之后转身起步
+    /// Test session: phone flat, walking straight toward +y (1.8 Hz, about 4 m/s² peak-to-peak → about 0.62 m/step ≈ 112 cm/s), field taken at the true position.
+    /// Writes imu.csv (50 Hz), header-only arkit_pose.csv / anchors.csv, truth.csv (10 Hz)
+    /// preroll: record this many seconds of "stepping in place" before truth starts (like tapping, putting the phone in a pocket); this displacement must not push particles
+    /// prerollYawRad: the phone turns this much in place during the first half of the preroll (flat, gyro gz), like turning around after tapping
     private func writeIMUSession(_ dir: URL, from p0: Point2, seconds: Double = 11, preroll: Double = 0,
                                  prerollYawRad: Double = 0) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -36,7 +36,7 @@ final class EvalMotionTests: XCTestCase {
             let f = SyntheticRoom.field(p0)
             for i in stride(from: Int(preroll * 50), to: 0, by: -1) {
                 let az = g + 2.0 * sin(2 * Double.pi * 1.8 * Double(i) * 0.02)
-                // 预滚的前一半时间匀速转 prerollYawRad
+                // Turn prerollYawRad at constant rate during the first half of the preroll
                 let gz = Double(i) * 0.02 > preroll / 2 ? prerollYawRad / (preroll / 2) : 0
                 imu += "\(T0 - Int64(i * 20)),0,0,\(az),0,0,\(gz),\(f.0),\(f.1),\(f.2)\n"
             }
@@ -158,22 +158,22 @@ final class EvalMotionTests: XCTestCase {
         XCTAssertGreaterThan(rep.points, 10)
         XCTAssertLessThan(rep.medianCm ?? .infinity, 150)
         XCTAssertGreaterThan(rep.pathM, 8)
-        // 每个惯导输出（约 3 Hz）一行轨迹，参考点都在真值上
+        // One track row per inertial output (about 3 Hz), reference points all on the truth
         XCTAssertGreaterThan(track.count, 20)
         XCTAssertTrue(track.allSatisfy { abs($0.reference.x - 550) < 1 })
         XCTAssertTrue(track.contains { $0.converged && $0.estimate != nil })
-        // 诊断用的纯推算位置（hpass-eval --odo-out）：每行都有，从真值起点出发，合成会话里沿真值走
+        // Diagnostic pure dead-reckoning position (hpass-eval --odo-out): on every row, starting from the truth start, following the truth in synthetic sessions
         XCTAssertTrue(track.allSatisfy { $0.odometry != nil })
         let o0 = try XCTUnwrap(track.first?.odometry), o1 = try XCTUnwrap(track.last?.odometry)
         XCTAssertLessThan(o0.distance(to: track.first!.reference), 1)
         XCTAssertLessThan(o1.distance(to: track.last!.reference), 150)
 
-        // 老行为（位姿推粒子）：没有位姿就一步都不动、一个点都不出
+        // Old behaviour (poses push particles): without poses, not a single step and not a single point
         let old = try SessionEvaluator.evaluate(dir: t, map: map, field: built.field, ble: nil, walkable: walk, oracleStart: true)
         XCTAssertEqual(old.points, 0)
     }
 
-    /// 诊断导出（hpass-eval --dr-dump）：纯推算从参考起点、真值朝向出发，参考开始之前的预滚不算；CSV 列数和表头一致
+    /// Diagnostic export (hpass-eval --dr-dump): pure dead reckoning from the reference start with the true heading, preroll before the reference excluded; CSV column count matches the header
     func testDeadReckoningDumpFollowsStraightWalk() throws {
         let map = try bigMap()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("evalmotion_\(UUID().uuidString)")
@@ -184,9 +184,9 @@ final class EvalMotionTests: XCTestCase {
             let rows = try DeadReckoningDump.run(dir: t, map: map, carryMotion: carry)
             XCTAssertGreaterThan(rows.count, 20)
             XCTAssertTrue(rows.allSatisfy { $0.reference != nil })
-            XCTAssertEqual(rows.first!.position.y, 150, accuracy: 120, "预滚不该把起点推走")
+            XCTAssertEqual(rows.first!.position.y, 150, accuracy: 120, "the preroll must not push the start away")
             let last = rows.last!
-            // 约 11 s × 1.12 m/s ≈ 12.3 m 朝 +y：步长模型有误差，但方向、量级要对
+            // About 11 s × 1.12 m/s ≈ 12.3 m toward +y: the step model has errors, but direction and magnitude must be right
             XCTAssertEqual(last.position.x, 550, accuracy: 100)
             XCTAssertEqual(last.position.y - 150, last.reference!.y - 150, accuracy: 0.35 * (last.reference!.y - 150), "carry=\(carry)")
             XCTAssertGreaterThan(last.stepCount - rows.first!.stepCount, 15)
@@ -208,10 +208,10 @@ final class EvalMotionTests: XCTestCase {
         let rep = try SessionEvaluator.evaluate(dir: t, map: map, field: built.field, ble: nil,
                                                 walkable: SessionEvaluator.walkable(map), oracleStart: true, motion: .pdrIMU)
         XCTAssertGreaterThan(rep.points, 10)
-        XCTAssertLessThan(rep.medianCm ?? .infinity, 150)      // 不然起点就被推出去约 4 s × 1.1 m/s
+        XCTAssertLessThan(rep.medianCm ?? .infinity, 150)      // otherwise the start is pushed about 4 s × 1.1 m/s away
     }
 
-    /// 预滚里转了 90°（敲完转身起步）：起步朝向在第一个参考点重新设，预滚的偏航不能变成之后每一步的航向误差（评审）
+    /// A 90° turn during the preroll (turning around after tapping): the start heading is reset at the first reference point; preroll yaw must not become heading error for every later step (review)
     func testPrerollYawDoesNotBiasKnownStartHeading() throws {
         let map = try bigMap()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("evalmotion_\(UUID().uuidString)")
@@ -225,12 +225,12 @@ final class EvalMotionTests: XCTestCase {
                                                 walkable: SessionEvaluator.walkable(map), oracleStart: true, motion: .pdrIMU,
                                                 onTrack: { track.append($0) })
         XCTAssertGreaterThan(rep.points, 10)
-        XCTAssertLessThan(rep.medianCm ?? .infinity, 150, "预滚的 90° 偏航带进来了")
+        XCTAssertLessThan(rep.medianCm ?? .infinity, 150, "the 90° preroll yaw leaked in")
         let last = try XCTUnwrap(track.last { $0.estimate != nil })
         XCTAssertLessThan(last.estimate!.distance(to: last.reference), 250)
     }
 
-    /// 回放的惯导引擎不带通道约束（只当增量用；冷启动 / 朝向未知时绝对位置是随便给的），哪怕地图有通道
+    /// The replay's inertial engine has no corridor constraint (used only for increments; absolute position is arbitrary during cold start / unknown heading), even if the map has corridors
     func testReplayFusionHasNoCorridorConstraint() {
         let f = SessionEvaluator.replayFusion(start: Point2(100, 100), headingRad: 0, carryMotion: false)
         XCTAssertFalse(f.config.useCorridorConstraint)
@@ -279,10 +279,10 @@ final class EvalMotionTests: XCTestCase {
         XCTAssertGreaterThan(end.distance(to: try XCTUnwrap(legacy.last?.odometry)), 100)
         XCTAssertNil(a.first?.wallTrials)
         XCTAssertTrue(a.contains { ($0.wallTrials ?? 0) > 0 && $0.wallHits != nil && $0.headingSpreadDeg != nil })
-        XCTAssertTrue(a.dropFirst().contains { $0.wallTrials == nil }, "非预测拍不重复输出计数")
+        XCTAssertTrue(a.dropFirst().contains { $0.wallTrials == nil }, "non-prediction ticks do not repeat counts")
     }
 
-    /// --carry-motion / --stationary-freeze 的回放能跑通，手持看屏直走时不比老路径差多少
+    /// --carry-motion / --stationary-freeze replays run, and walking straight while looking at the screen is not much worse than the old path
     func testPdrIMUWithCarryMotionAndFreeze() throws {
         let (map, built, t, root) = try setup()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -293,29 +293,29 @@ final class EvalMotionTests: XCTestCase {
                                                 onTrack: { modes.insert($0.carryMode) })
         XCTAssertGreaterThan(rep.points, 10)
         XCTAssertLessThan(rep.medianCm ?? .infinity, 200)
-        XCTAssertFalse(modes.subtracting([.unknown]).isEmpty, "携带模式应该判出来：\(modes)")
+        XCTAssertFalse(modes.subtracting([.unknown]).isEmpty, "a carry mode should be detected: \(modes)")
     }
 
     func testPdrIMUUnknownStartHeadingAndColdStartRun() throws {
         let (map, built, t, root) = try setup()
         defer { try? FileManager.default.removeItem(at: root) }
         let walk = SessionEvaluator.walkable(map)
-        // 起步朝向未知（口袋 / 包）：不把真值航向给滤波器，照样能跑完、参考点照样计数
+        // Start heading unknown (pocket / bag): the true heading is not given to the filter; still runs through and reference points still count
         let unk = try SessionEvaluator.evaluate(dir: t, map: map, field: built.field, ble: nil, walkable: walk,
                                                 oracleStart: true, motion: .pdrIMU, startHeading: .unknown)
         XCTAssertGreaterThan(unk.refPoints, 10)
-        // 冷启动：惯导从地图中心、朝向 0 起步，粒子全图找
+        // Cold start: inertial starts at the map centre with heading 0, particles search the whole map
         let cold = try SessionEvaluator.evaluate(dir: t, map: map, field: built.field, ble: nil, walkable: walk, motion: .pdrIMU)
         XCTAssertGreaterThan(cold.refPoints, 10)
     }
 
     func testTruthHeadingUsesFirstMetreAndAHalf() {
         let ref: [(tMs: Int64, p: Point2)] = [(0, Point2(0, 0)), (100, Point2(100, 0)), (200, Point2(200, 0))]
-        XCTAssertEqual(SessionEvaluator.truthHeading(ref) ?? .nan, Double.pi / 2, accuracy: 1e-9)   // 朝 +x
-        XCTAssertNil(SessionEvaluator.truthHeading(Array(ref.prefix(2))))                           // 走不出 1.5 m
+        XCTAssertEqual(SessionEvaluator.truthHeading(ref) ?? .nan, Double.pi / 2, accuracy: 1e-9)   // toward +x
+        XCTAssertNil(SessionEvaluator.truthHeading(Array(ref.prefix(2))))                           // does not cover 1.5 m
     }
 
-    /// 位姿（pose）和计步（odometryStep）走的是同一段：同样的位移、同样的种子，估计一模一样
+    /// Poses (pose) and steps (odometryStep) walking the same stretch: same displacement, same seed, identical estimates
     func testOdometryStepIsWhatPoseUses() throws {
         let (map, built, _, root) = try setup()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -347,7 +347,7 @@ final class EvalMotionTests: XCTestCase {
         XCTAssertTrue(d.useMagneticHeading)
         XCTAssertEqual(d.stepLengthScale, 0.9)
         XCTAssertEqual(d.magneticDeclinationDeg, 30)
-        // 引擎：起点和朝向设好，可以直接出输出
+        // Engine: start and heading set, outputs can be produced directly
         let f = FusionEngine.live(corridors: [], start: Point2(100, 200), headingRad: 0, compass: false)
         XCTAssertTrue(f.isInitialized)
     }

@@ -1,9 +1,9 @@
 import XCTest
 @testable import HPASSKit
 
-// MARK: - 合成数据工具
+// MARK: - Synthetic data tools
 
-/// 50 Hz 合成 IMU 数据发生器。全部确定性（固定种子 LCG），不依赖真实采集。
+/// 50 Hz synthetic IMU generator. Fully deterministic (fixed-seed LCG), independent of real recordings.
 private struct FusionSynth {
     static let g = 9.80665
     static let dtMs: Int64 = 20          // 50 Hz
@@ -12,7 +12,7 @@ private struct FusionSynth {
     var tMs: Int64 = FusionSynth.t0
     private var seed: UInt64 = 0x2545F4914F6CDD1D
 
-    /// 均匀分布噪声，范围 ±amp。
+    /// Uniform noise in ±amp.
     private mutating func noise(_ amp: Double) -> Double {
         seed = seed &* 6364136223846793005 &+ 1442695040888963407
         let bits = (seed >> 11) & 0x000F_FFFF_FFFF_FFFF      // 52 bit
@@ -20,11 +20,11 @@ private struct FusionSynth {
         return (u - 0.5) * 2.0 * amp
     }
 
-    /// 手机屏幕朝上平放、机体 +y 轴指向罗盘方位 psiDeg 时的机体系磁场（µT）。
-    /// 水平分量指向磁北，竖直分量向下（北半球倾角约 60°，|m| = 40 µT 在 25–70 的可信区间内）。
+    /// Body-frame field (µT) with the phone flat, screen up, body +y pointing at compass bearing psiDeg.
+    /// Horizontal component toward magnetic north, vertical component down (northern hemisphere dip about 60°, |m| = 40 µT within the trusted 25–70 range).
     static func magFlat(psiDeg: Double, horizUT: Double = 20.0, downUT: Double = 34.64) -> FusionVec3 {
         let psi = psiDeg * Double.pi / 180.0
-        // 机体水平面内的磁北方向 = 把 +y 绕竖直轴逆时针转 psi
+        // Magnetic north in the body horizontal plane = +y rotated counter-clockwise by psi about vertical
         return FusionVec3(-horizUT * sin(psi), horizUT * cos(psi), -downUT)
     }
 
@@ -42,12 +42,12 @@ private struct FusionSynth {
         return s
     }
 
-    /// 平放静止样本。
+    /// A flat stationary sample.
     mutating func still(mag: FusionVec3) -> IMUSample {
         sample(ax: 0, ay: 0, az: FusionSynth.g, mag: mag)
     }
 
-    /// 角度差（度），结果在 (−180, 180]。
+    /// Angle difference (degrees), result in (−180, 180].
     static func angleDiffDeg(_ a: Double, _ b: Double) -> Double {
         var d = (a - b).truncatingRemainder(dividingBy: 360.0)
         if d > 180 { d -= 360 }
@@ -56,30 +56,30 @@ private struct FusionSynth {
     }
 }
 
-// MARK: - 测试
+// MARK: - Tests
 
 final class FusionTests: XCTestCase {
 
-    // (a) 静止：航向从合成磁场 + 磁偏角初始化，零步数，位置不动
+    // (a) Stationary: heading initialised from the synthetic field + declination, zero steps, position unchanged
     func testStationaryInitializesHeadingAndDoesNotMove() {
         var cfg = FusionConfig()
-        cfg.magneticDeclinationDeg = 30.0          // 地图 +y 指向磁北偏东 30°
+        cfg.magneticDeclinationDeg = 30.0          // map +y points 30° east of magnetic north
         let engine = FusionEngine(corridors: [], config: cfg)
         let start = Point2(1000, 1000)
         engine.setInitialPosition(start, headingRad: nil)
 
         var synth = FusionSynth()
-        let mag = FusionSynth.magFlat(psiDeg: 0)   // 机体 +y 指向磁北
+        let mag = FusionSynth.magFlat(psiDeg: 0)   // body +y points at magnetic north
         var last: FusionOutput?
         for _ in 0..<150 {                          // 3 s
             if let o = engine.process(synth.still(mag: mag)) { last = o }
         }
 
         guard let out = last else {
-            XCTFail("静止 3 s 应该已经初始化并产生输出")
+            XCTFail("should be initialised with output after 3 s stationary")
             return
         }
-        // +y 正对磁北（ψ=0），地图航向 θ = declination − ψ = 30°
+        // +y straight at magnetic north (ψ=0), map heading θ = declination − ψ = 30°
         XCTAssertEqual(FusionSynth.angleDiffDeg(out.headingDeg, 30.0), 0.0, accuracy: 3.0)
         XCTAssertEqual(out.stepCount, 0)
         XCTAssertFalse(out.stepDetected)
@@ -89,7 +89,7 @@ final class FusionTests: XCTestCase {
         XCTAssertNotNil(engine.lastOutput)
     }
 
-    /// 航向约定自检：机体 +y 指向正东（ψ=90°）、磁偏角 0 → 地图航向 = −90° ≡ 270°。
+    /// Heading convention self-check: body +y due east (ψ=90°), declination 0 → map heading = −90° ≡ 270°.
     func testHeadingConventionEastFacing() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(.zero, headingRad: nil)
@@ -99,11 +99,11 @@ final class FusionTests: XCTestCase {
         for _ in 0..<120 {
             if let o = engine.process(synth.still(mag: mag)) { last = o }
         }
-        guard let out = last else { XCTFail("应有输出"); return }
+        guard let out = last else { XCTFail("expected output"); return }
         XCTAssertEqual(FusionSynth.angleDiffDeg(out.headingDeg, 270.0), 0.0, accuracy: 3.0)
     }
 
-    // (b) 1.8 Hz 直行 20 s：步数 ±10%，步长 0.4–0.9 m，位置沿航向前进
+    // (b) 1.8 Hz straight for 20 s: step count ±10%, step length 0.4–0.9 m, position advances along the heading
     func testWalkingStraightCountsStepsAndAdvances() {
         var cfg = FusionConfig()
         cfg.magneticDeclinationDeg = 0
@@ -111,7 +111,7 @@ final class FusionTests: XCTestCase {
         engine.setInitialPosition(.zero, headingRad: nil)
 
         var synth = FusionSynth()
-        let mag = FusionSynth.magFlat(psiDeg: 0)    // 航向 0 → 朝地图 +y
+        let mag = FusionSynth.magFlat(psiDeg: 0)    // heading 0 → toward map +y
         let freq = 1.8
         let amp = 2.0
         let n = 1000                                 // 20 s @ 50 Hz
@@ -127,23 +127,23 @@ final class FusionTests: XCTestCase {
             }
         }
 
-        guard let out = last else { XCTFail("应有输出"); return }
+        guard let out = last else { XCTFail("expected output"); return }
         XCTAssertTrue(sawStep)
-        // 真值 1.8 Hz × 20 s = 36 步；首个周期没有前置谷值不计数，所以期望 35 步左右
+        // Truth 1.8 Hz × 20 s = 36 steps; the first cycle has no preceding valley and is not counted, so about 35 expected
         XCTAssertGreaterThanOrEqual(out.stepCount, 32)
         XCTAssertLessThanOrEqual(out.stepCount, 40)
-        // Weinberg：峰峰值约 3.7 m/s² → 0.45 · 3.7^0.25 ≈ 0.62 m
+        // Weinberg: peak-to-peak about 3.7 m/s² → 0.45 · 3.7^0.25 ≈ 0.62 m
         XCTAssertGreaterThan(out.stepLengthM, 0.4)
         XCTAssertLessThan(out.stepLengthM, 0.9)
         XCTAssertTrue(out.isMoving)
-        // 航向 0 → 位移应该几乎全在 +y 上（约 35 × 0.62 = 21.7 m = 2170 cm）
+        // Heading 0 → displacement almost entirely along +y (about 35 × 0.62 = 21.7 m = 2170 cm)
         XCTAssertGreaterThan(out.position.y, 1500.0)
         XCTAssertLessThan(out.position.y, 2900.0)
         XCTAssertLessThan(abs(out.position.x), 300.0)
         XCTAssertEqual(FusionSynth.angleDiffDeg(out.headingDeg, 0.0), 0.0, accuracy: 15.0)
     }
 
-    // (c) 由陀螺 z 积分出的 90° 转弯
+    // (c) A 90° turn integrated from gyro z
     func testGyroTurnChangesHeadingBy90Degrees() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(.zero, headingRad: nil)
@@ -151,31 +151,31 @@ final class FusionTests: XCTestCase {
         var synth = FusionSynth()
         let mag = FusionSynth.magFlat(psiDeg: 0)
 
-        // 先静止 1 s，让航向完成初始化
+        // Stationary for 1 s first so the heading initialises
         var before: FusionOutput?
         for _ in 0..<50 {
             if let o = engine.process(synth.still(mag: mag)) { before = o }
         }
-        guard let pre = before else { XCTFail("转弯前应有输出"); return }
+        guard let pre = before else { XCTFail("expected output before the turn"); return }
 
-        // 3 s 内绕竖直轴转 90°（θ 以逆时针为正，ω_up = +π/6 rad/s）
+        // Turn 90° about vertical within 3 s (θ positive counter-clockwise, ω_up = +π/6 rad/s)
         let rate = (Double.pi / 2.0) / 3.0
         var after: FusionOutput?
         for _ in 0..<150 {
             let s = synth.sample(ax: 0, ay: 0, az: FusionSynth.g, gz: rate, mag: mag)
             if let o = engine.process(s) { after = o }
         }
-        // 再补 0.4 s 静止，确保转完的航向能落到一个输出节拍上
+        // Another 0.4 s stationary so the final heading lands on an output tick
         for _ in 0..<20 {
             if let o = engine.process(synth.still(mag: mag)) { after = o }
         }
-        guard let post = after else { XCTFail("转弯后应有输出"); return }
+        guard let post = after else { XCTFail("expected output after the turn"); return }
 
         let delta = FusionSynth.angleDiffDeg(post.headingDeg, pre.headingDeg)
         XCTAssertEqual(delta, 90.0, accuracy: 10.0)
     }
 
-    // (d) 持续偏 2 m 的定位：轨迹几秒内收敛过去
+    // (d) Fixes consistently 2 m off: the track converges within a few seconds
     func testRepeatedFixesPullTrackOver() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(.zero, headingRad: nil)
@@ -187,17 +187,17 @@ final class FusionTests: XCTestCase {
             let s = synth.still(mag: mag)
             let t = s.tMs
             if let o = engine.process(s) { last = o }
-            if i > 0 && i % 50 == 0 {                   // 每 1 s 一次定位
+            if i > 0 && i % 50 == 0 {                   // one fix per 1 s
                 engine.updateFix(position: Point2(200, 0), confidence: 1.0, tMs: t)
             }
         }
-        guard let out = last else { XCTFail("应有输出"); return }
+        guard let out = last else { XCTFail("expected output"); return }
         XCTAssertGreaterThan(out.position.x, 150.0)
         XCTAssertLessThan(out.position.x, 230.0)
         XCTAssertLessThan(abs(out.position.y), 60.0)
     }
 
-    // (e) 单个 30 m 野点：被卡方门限拒掉，轨迹几乎不动
+    // (e) A single 30 m outlier: rejected by the chi-square gate, the track barely moves
     func testOutlierFixIsRejected() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(.zero, headingRad: nil)
@@ -213,11 +213,11 @@ final class FusionTests: XCTestCase {
                 engine.updateFix(position: Point2(3000, 0), confidence: 1.0, tMs: t)
             }
         }
-        guard let out = last else { XCTFail("应有输出"); return }
+        guard let out = last else { XCTFail("expected output"); return }
         XCTAssertLessThan(out.position.length, 50.0)     // cm
     }
 
-    /// 连续野点（同一方向持续 6 次）时的兜底：不能永远拒绝，必须最终重置过去。
+    /// Fallback for consecutive outliers (6 in a row in the same direction): cannot reject forever, must eventually reset to them.
     func testPersistentDisagreementEventuallyResets() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(.zero, headingRad: nil)
@@ -233,15 +233,15 @@ final class FusionTests: XCTestCase {
                 engine.updateFix(position: Point2(3000, 0), confidence: 1.0, tMs: t)
             }
         }
-        guard let out = last else { XCTFail("应有输出"); return }
+        guard let out = last else { XCTFail("expected output"); return }
         XCTAssertGreaterThan(out.position.x, 2000.0)
     }
 
-    // (f) 被推到通道外的点会被投影回通道内
+    // (f) Points pushed outside the corridor are projected back inside
     func testCorridorConstraintPullsPointInside() {
         var cfg = FusionConfig()
         cfg.corridorMarginCm = 30
-        // 沿 +y 的通道，宽 200 cm → 有效半宽 = 100 − 30 = 70 cm
+        // Corridor along +y, 200 cm wide → effective half-width = 100 − 30 = 70 cm
         let corridor = CrossSegment(code: "C1", a: Point2(0, 0), b: Point2(0, 1000), lineWidth: 200)
         let engine = FusionEngine(corridors: [corridor], config: cfg)
         engine.setInitialPosition(Point2(0, 500), headingRad: nil)
@@ -258,18 +258,18 @@ final class FusionTests: XCTestCase {
                 if o.wasConstrained { sawConstrained = true }
             }
             if i > 0 && i % 50 == 0 {
-                // 定位把点往通道外（x = 300 cm）推
+                // Fixes push the point outside the corridor (x = 300 cm)
                 engine.updateFix(position: Point2(300, 500), confidence: 1.0, tMs: t)
             }
         }
-        guard let out = last else { XCTFail("应有输出"); return }
-        XCTAssertTrue(sawConstrained, "点被推到通道外时应触发约束")
-        XCTAssertLessThanOrEqual(abs(out.position.x), 70.5)   // 半宽 70，投影内缩到 66.5
-        XCTAssertGreaterThan(out.position.x, 30.0)            // 确实朝定位方向移动过
+        guard let out = last else { XCTFail("expected output"); return }
+        XCTAssertTrue(sawConstrained, "pushing the point outside the corridor should trigger the constraint")
+        XCTAssertLessThanOrEqual(abs(out.position.x), 70.5)   // half-width 70, projection insets to 66.5
+        XCTAssertGreaterThan(out.position.x, 30.0)            // did move toward the fixes
         XCTAssertLessThan(abs(out.position.y - 500.0), 80.0)
     }
 
-    // (g) 空通道列表：不崩，wasConstrained 恒为 false
+    // (g) Empty corridor list: no crash, wasConstrained always false
     func testEmptyCorridorListNeverConstrains() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(Point2(500, 500), headingRad: 0)
@@ -289,7 +289,7 @@ final class FusionTests: XCTestCase {
         }
         XCTAssertGreaterThan(count, 10)
 
-        // StoreMap 版构造器 + 空 crosses 同样不能崩
+        // The StoreMap initialiser with empty crosses must not crash either
         let map = StoreMap(width: 5000, height: 5000, shelves: [], crosses: [])
         let engine2 = FusionEngine(map: map)
         engine2.setInitialPosition(Point2(100, 100), headingRad: nil)
@@ -302,27 +302,27 @@ final class FusionTests: XCTestCase {
         XCTAssertFalse(out2?.wasConstrained ?? true)
     }
 
-    // (h) 定位中断：不确定度单调增长
+    // (h) Fix outage: uncertainty grows monotonically
     func testUncertaintyGrowsWhenFixesStop() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(.zero, headingRad: nil)
         var synth = FusionSynth()
         let mag = FusionSynth.magFlat(psiDeg: 0)
         var us: [Double] = []
-        for _ in 0..<400 {                               // 8 s，全程没有定位
+        for _ in 0..<400 {                               // 8 s with no fix
             if let o = engine.process(synth.still(mag: mag)) { us.append(o.uncertaintyCm) }
         }
         XCTAssertGreaterThan(us.count, 10)
         for i in 1..<us.count {
-            XCTAssertGreaterThanOrEqual(us[i], us[i - 1] - 1e-9, "第 \(i) 帧不确定度下降了")
+            XCTAssertGreaterThanOrEqual(us[i], us[i - 1] - 1e-9, "uncertainty dropped at frame \(i)")
         }
-        guard let first = us.first, let lastU = us.last else { XCTFail("无输出"); return }
-        XCTAssertGreaterThan(lastU - first, 1.0)         // 8 s 至少涨 1 cm
+        guard let first = us.first, let lastU = us.last else { XCTFail("no output"); return }
+        XCTAssertGreaterThan(lastU - first, 1.0)         // grows at least 1 cm over 8 s
     }
 
-    // MARK: - 辅助行为
+    // MARK: - Helper behaviour
 
-    /// 输出节拍不超过 outputIntervalMs 一次。
+    /// Output ticks at most once per outputIntervalMs.
     func testOutputRateIsThrottled() {
         var cfg = FusionConfig()
         cfg.outputIntervalMs = 340
@@ -341,7 +341,7 @@ final class FusionTests: XCTestCase {
         }
     }
 
-    /// 未初始化时 process 返回 nil。
+    /// process returns nil before initialisation.
     func testNoOutputBeforeInitialization() {
         let engine = FusionEngine(corridors: [])
         var synth = FusionSynth()
@@ -353,7 +353,7 @@ final class FusionTests: XCTestCase {
         XCTAssertNil(engine.lastOutput)
     }
 
-    /// 第一次 updateFix 可以充当初始化。
+    /// The first updateFix can serve as initialisation.
     func testFirstFixInitializesPosition() {
         let engine = FusionEngine(corridors: [])
         var synth = FusionSynth()
@@ -363,11 +363,11 @@ final class FusionTests: XCTestCase {
         for _ in 0..<150 {
             if let o = engine.process(synth.still(mag: mag)) { last = o }
         }
-        guard let out = last else { XCTFail("应有输出"); return }
+        guard let out = last else { XCTFail("expected output"); return }
         XCTAssertLessThan(out.position.distance(to: Point2(700, 800)), 30.0)
     }
 
-    /// reset 之后回到未初始化状态。
+    /// Back to uninitialised after reset.
     func testResetClearsState() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(Point2(100, 100), headingRad: 0)
@@ -381,24 +381,24 @@ final class FusionTests: XCTestCase {
         XCTAssertNil(engine.process(synth.still(mag: mag)))
     }
 
-    /// 磁场模长不可信（硬铁干扰）时不接受磁观测：航向只能靠兜底值初始化。
+    /// Field magnitude untrustworthy (hard-iron interference): magnetic observations rejected, heading only initialised by the fallback.
     func testImplausibleMagnetometerIsRejected() {
         let engine = FusionEngine(corridors: [])
         engine.setInitialPosition(.zero, headingRad: nil)
         var synth = FusionSynth()
-        let bad = FusionVec3(300, 300, 300)             // |m| ≈ 520 µT，远超 70
+        let bad = FusionVec3(300, 300, 300)             // |m| ≈ 520 µT, far above 70
         var last: FusionOutput?
-        for _ in 0..<300 {                               // 6 s，超过 3 s 初始化超时
+        for _ in 0..<300 {                               // 6 s, beyond the 3 s initialisation timeout
             if let o = engine.process(synth.sample(ax: 0, ay: 0, az: FusionSynth.g, mag: bad)) {
                 last = o
             }
         }
-        // 超时兜底：headingRad 为 nil 时退化为 0，但引擎必须照常出结果而不是卡死
-        guard let out = last else { XCTFail("磁场不可信时也应有输出（兜底航向）"); return }
+        // Timeout fallback: headingRad nil degrades to 0, but the engine must keep producing output instead of hanging
+        guard let out = last else { XCTFail("should still output with an untrusted field (fallback heading)"); return }
         XCTAssertEqual(FusionSynth.angleDiffDeg(out.headingDeg, 0.0), 0.0, accuracy: 5.0)
     }
 
-    /// 通道几何：胶囊包含判定 + 矩形角点。
+    /// Corridor geometry: capsule containment + rectangle corners.
     func testCorridorGeometry() {
         let seg = CrossSegment(code: "C", a: Point2(0, 0), b: Point2(0, 1000), lineWidth: 200)
         let map = FusionCorridorMap([seg])
@@ -407,7 +407,7 @@ final class FusionTests: XCTestCase {
         XCTAssertFalse(map.contains(Point2(200, 500), marginCm: 30))
         XCTAssertNil(map.project(Point2(50, 500), marginCm: 30))
         guard let proj = map.project(Point2(200, 500), marginCm: 30) else {
-            XCTFail("通道外的点应返回投影")
+            XCTFail("a point outside the corridor should return a projection")
             return
         }
         XCTAssertEqual(proj.point.x, 66.5, accuracy: 1e-6)

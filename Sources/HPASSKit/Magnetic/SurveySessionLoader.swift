@@ -1,23 +1,23 @@
 import Foundation
 
-/// 从会话目录读「建图采集」需要的文件：imu.csv、mag_raw.csv、arkit_pose.csv、anchors.csv（格式见 docs/data-format.md）。
+/// Reads the files a survey needs from a session folder: imu.csv, mag_raw.csv, arkit_pose.csv, anchors.csv.
 public enum SurveySessionLoader {
 
     public enum LoadError: Error, CustomStringConvertible {
         case missing(String)
         public var description: String {
-            switch self { case .missing(let f): return "会话里缺少 \(f)" }
+            switch self { case .missing(let f): return L("session.missing", "Session is missing {0}", f) }
         }
     }
 
-    /// 是不是建图采集会话（有 ARKit 位姿和锚点）。
+    /// Whether this is a survey session (has ARKit poses and anchors).
     public static func isSurvey(_ dir: URL) -> Bool {
         let fm = FileManager.default
         return fm.fileExists(atPath: dir.appendingPathComponent("arkit_pose.csv").path)
             && fm.fileExists(atPath: dir.appendingPathComponent("anchors.csv").path)
     }
 
-    /// 会话录制时地图的累计原点偏移（meta.json 的 `map_origin_offset_cm`，没有当 [0, 0]）
+    /// Cumulative map origin offset at recording time (`map_origin_offset_cm` in meta.json; [0, 0] when absent)
     public static func originOffset(_ dir: URL) -> Point2 {
         guard let d = try? Data(contentsOf: dir.appendingPathComponent("meta.json")),
               let m = (try? JSONSerialization.jsonObject(with: d)) as? [String: Any],
@@ -26,14 +26,14 @@ public enum SurveySessionLoader {
         return Point2(x, y)
     }
 
-    /// 会话里的地图坐标要加多少才是地图现在的坐标（地图当前偏移 − 录制时偏移）
+    /// What to add to the session's map coordinates to get the map's current coordinates (current map offset − offset at recording)
     public static func mapShift(_ dir: URL, mapOriginOffsetCm: Point2) -> Point2 {
         mapOriginOffsetCm - originOffset(dir)
     }
 
-    /// requireAnchors = false：实时定位记录没有 anchors.csv
-    /// mapOriginOffsetCm：地图现在的累计原点偏移（`StoreMap.originOffsetCm`）；和会话录制时不同时，锚点的地图坐标按差值平移，
-    /// AR 坐标不动
+    /// requireAnchors = false: live-positioning recordings have no anchors.csv
+    /// mapOriginOffsetCm: the map's current cumulative origin offset (`StoreMap.originOffsetCm`); when it differs from recording time, anchor map coordinates are shifted by the difference,
+    /// AR coordinates are unchanged
     public static func load(_ dir: URL, requireAnchors: Bool = true, mapOriginOffsetCm: Point2 = .zero,
                             sensorOnly: Bool = false) throws -> SurveySession {
         func rows(_ name: String, required: Bool = true) throws -> [[Substring]] {
@@ -44,7 +44,7 @@ public enum SurveySessionLoader {
             }
             return text.split(separator: "\n").dropFirst().map { $0.split(separator: ",", omittingEmptySubsequences: false) }
         }
-        // 格式 v4 的重力 / 四元数列有就读（IMUSample.fromCSV），v3 照旧只有前 10 列
+        // Format v4 gravity / quaternion columns are read when present (IMUSample.fromCSV); v3 still has only the first 10 columns
         let imu = try rows("imu.csv").compactMap { IMUSample.fromCSV($0) }
         let raw = try rows("mag_raw.csv", required: false).compactMap { r -> (tMs: Int64, v: (Double, Double, Double))? in
             guard r.count >= 4, let t = Int64(r[0]), let x = Double(r[1]), let y = Double(r[2]), let z = Double(r[3]) else { return nil }
@@ -75,8 +75,8 @@ public enum SurveySessionLoader {
             return SurveySession.Anchor(tMs: t, kind: String(r[1]), map: Point2(mx, my) + shift, ar: Point2(ax, az),
                                         heading: Double(r[6]), note: r.count > 7 ? r[7...].joined(separator: ",") : "")
         }
-        // App 0.1.22～0.1.23 的 ARKit 时间戳在手机睡眠后会慢几十秒（ARKitLogger 只在创建时算一次时钟差）：
-        // 锚点里记着当时的 AR 坐标，按它把位姿时间对回来，磁场才落在正确位置
+        // In app 0.1.22–0.1.23 ARKit timestamps fell tens of seconds behind after the phone slept (ARKitLogger computed the clock offset only once at creation):
+        // anchors record the AR coordinates at the time, so pose times are re-aligned from them and the field lands at the right positions
         if let off = poseClockOffsetMs(poses: poses, anchors: anchors) {
             for i in poses.indices { poses[i].tMs -= off }
         }
@@ -92,9 +92,9 @@ public enum SurveySessionLoader {
         return session
     }
 
-    /// 录制时 App 自己标定的磁力计偏置（µT）：meta.json 的 `mag_bias_ut`（App 0.1.37 起建图会话也写）；
-    /// 老会话没有，就从 log.txt 里找「开始录制：<会话名>」之前最近一次「存下本机磁力计偏置（…）：x, y, z µT」
-    /// （中间作废过存档就不算）。都没有 = nil（建图退回「原始 − iOS 校准」的中位数）。
+    /// Magnetometer bias calibrated by the app at recording time (µT): `mag_bias_ut` in meta.json (also written for survey sessions since app 0.1.37);
+    /// for old sessions, take the latest "saved this phone's magnetometer bias (…): x, y, z µT" line before "recording started: <session>" in log.txt
+    /// (not if the saved bias was discarded in between). None = nil (map building falls back to the median of "raw − iOS calibrated").
     public static func appBias(_ dir: URL) -> (Double, Double, Double)? {
         if let bias = recordedAppBias(dir) { return bias }
         guard let text = try? String(contentsOf: dir.appendingPathComponent("log.txt"), encoding: .utf8) else { return nil }
@@ -113,10 +113,10 @@ public enum SurveySessionLoader {
 
     static func appBias(log text: String, session: String) -> (Double, Double, Double)? {
         let lines = text.split(separator: "\n").map(String.init)
-        guard let start = lines.firstIndex(where: { $0.contains("开始录制：\(session)") }) else { return nil }
+        guard let start = lines.firstIndex(where: { $0.contains(LegacyAppText.recordingStarted + session) }) else { return nil }
         for line in lines[..<start].reversed() {
-            if line.contains("偏置存档作废") { return nil }
-            guard line.contains("存下本机磁力计偏置"), let r = line.range(of: "）：") else { continue }
+            if line.contains(LegacyAppText.biasDiscarded) { return nil }
+            guard line.contains(LegacyAppText.biasSaved), let r = line.range(of: LegacyAppText.closeParenColon) else { continue }
             let nums = line[r.upperBound...].replacingOccurrences(of: "µT", with: "")
                 .split(separator: ",").compactMap { Double($0.trimmingCharacters(in: .whitespaces)) }
             return nums.count == 3 ? (nums[0], nums[1], nums[2]) : nil
@@ -124,8 +124,8 @@ public enum SurveySessionLoader {
         return nil
     }
 
-    /// ARKit 位姿时间和锚点（IMU）时间差了多少毫秒：锚点时刻 t 的 AR 坐标应该等于位姿在 t + off 的插值。
-    /// 只在差 ≥ 1 秒、对上后锚点误差 ≤ 20 cm、不改时误差 > 50 cm 时返回（正常会话返回 nil）。
+    /// How many ms ARKit pose time is off from anchor (IMU) time: the AR coordinates of an anchor at time t should equal the pose interpolated at t + off.
+    /// Returned only when off ≥ 1 s, anchors match within 20 cm after correction, and the error without correction is > 50 cm (nil for normal sessions).
     public static func poseClockOffsetMs(poses: [SurveySession.Pose], anchors: [SurveySession.Anchor]) -> Int64? {
         guard poses.count >= 10, anchors.count >= 2 else { return nil }
         let ts = poses.map { $0.tMs }
@@ -171,16 +171,16 @@ public enum SurveySessionLoader {
         return b.off
     }
 
-    /// 采集时质量打分判为差的时段（quality.json 的 droppedSpansMs；没有 = 旧会话，不丢）
+    /// Periods judged poor by live quality scoring (droppedSpansMs in quality.json; none = old session, nothing dropped)
     public static func qualityDrops(_ dir: URL) -> [ClosedRange<Int64>] {
         (CollectionQualityMonitor.Summary.load(dir)?.droppedSpansMs ?? []).compactMap { r in
             r.count >= 2 && r[0] <= r[1] ? r[0]...r[1] : nil
         }
     }
 
-    /// 采集时质量打分判为整个不能用（quality.json 的 kept = false）。返回原因，能用 / 没打分返回 nil
+    /// Whole session judged unusable by live quality scoring (kept = false in quality.json). Returns the reason; nil when usable / not scored
     public static func qualityRejected(_ dir: URL) -> String? {
         guard let q = CollectionQualityMonitor.Summary.load(dir), !q.kept else { return nil }
-        return q.reason ?? "采集质量不合格（\(q.score) 分）"
+        return q.reason ?? L("session.qualityRejected", "Collection quality failed (score {0})", q.score)
     }
 }

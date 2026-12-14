@@ -2,12 +2,12 @@ import XCTest
 @testable import HPASSKit
 
 final class ARNavAlignerTests: XCTestCase {
-    /// 地图 = R(φ)·a + o。走一条 L 形路线，ARKit 坐标按真值变换生成。
+    /// Map = R(φ)·a + o. Walk an L-shaped route; ARKit coordinates generated from the true transform.
     private func walk(phi: Double, o: Point2, steps: Int = 60, start: Point2 = Point2(1000, 1000)) -> [(m: Point2, a: Point2)] {
         var out: [(Point2, Point2)] = []
         let c = cos(-phi), s = sin(-phi)
         for i in 0..<steps {
-            // 前一半往 +x，后一半往 +y，每步 15 cm
+            // First half toward +x, second half toward +y, 15 cm per step
             let m = i < steps / 2 ? start + Point2(Double(i) * 15, 0)
                                   : start + Point2(Double(steps / 2) * 15, Double(i - steps / 2) * 15)
             let d = m - o
@@ -31,7 +31,7 @@ final class ARNavAlignerTests: XCTestCase {
         XCTAssertEqual(al.status, .ready)
         let tr = try! XCTUnwrap(al.transform)
         XCTAssertEqual(tr.phi, 0.7, accuracy: 0.02)
-        // 变换能把地图点送到对应的 ARKit 点
+        // The transform maps map points to the matching ARKit points
         let last = pts.last!
         XCTAssertLessThan(tr.toAR(last.m).distance(to: last.a), 20)
         XCTAssertLessThan(tr.toAR(pts[10].m).distance(to: pts[10].a), 40)
@@ -44,19 +44,19 @@ final class ARNavAlignerTests: XCTestCase {
         for p in pts { t += 0.2; al.update(tSec: t, map: p.m, positionTrusted: true, ar: p.a, trackingNormal: true) }
         XCTAssertTrue(al.locked)
         let a = pts.last!.a, m = pts.last!.m
-        // 锁住后地磁位置抖 1 m：画面里的路线几乎不动（0.2 s 内 < 3 cm）
+        // After locking, the magnetic position jitters 1 m: the on-screen route barely moves (< 3 cm within 0.2 s)
         t += 0.2
         al.update(tSec: t, map: m + Point2(100, 0), positionTrusted: true, ar: a, trackingNormal: true)
         XCTAssertLessThan(al.transform!.toMap(a).distance(to: m), 3)
-        // 抖回来：还在原地
+        // Jitters back: still in place
         t += 0.2
         al.update(tSec: t, map: m, positionTrusted: true, ar: a, trackingNormal: true)
         XCTAssertLessThan(al.transform!.toMap(a).distance(to: m), 3)
-        // 重新定位跳了 8 m：不马上跳
+        // Relocalisation jumps 8 m: no immediate jump
         t += 0.2
         al.update(tSec: t, map: m + Point2(800, 0), positionTrusted: true, ar: a, trackingNormal: true)
         XCTAssertGreaterThan(al.transform!.toMap(a).distance(to: m + Point2(800, 0)), 700)
-        // 持续 3 s 以上：跳过去
+        // Persists over 3 s: jump
         for _ in 0..<16 {
             t += 0.2
             al.update(tSec: t, map: m + Point2(800, 0), positionTrusted: true, ar: a, trackingNormal: true)
@@ -66,7 +66,7 @@ final class ARNavAlignerTests: XCTestCase {
 
     func testBeforeLockSmallCorrectionSlides() {
         let al = ARNavAligner()
-        al.maxResidualCm = 0      // 永远不算对齐好 → 不锁
+        al.maxResidualCm = 0      // never counts as aligned → no lock
         let pts = walk(phi: 0.4, o: Point2(0, 0))
         var t = 0.0
         for p in pts { t += 0.2; al.update(tSec: t, map: p.m, positionTrusted: true, ar: p.a, trackingNormal: true) }
@@ -88,7 +88,7 @@ final class ARNavAlignerTests: XCTestCase {
         let p = pts.last!
         t += 0.2
         XCTAssertEqual(al.update(tSec: t, map: p.m, positionTrusted: false, ar: p.a, trackingNormal: true), .positionLost)
-        // 跟踪不正常：宽限 1 s 内不变，超过才算 limited
+        // Tracking abnormal: unchanged within a 1 s grace period, limited only after that
         t += 0.2
         XCTAssertEqual(al.update(tSec: t, map: p.m, positionTrusted: true, ar: p.a, trackingNormal: false), .ready)
         t += 1.2
@@ -99,7 +99,7 @@ final class ARNavAlignerTests: XCTestCase {
 
     func testMismatchedShapeIsNotReady() {
         let al = ARNavAligner()
-        // ARKit 先往 +x 再往 −y（左转），地图却是先 +x 再 +y（右转）：形状对不上（镜像）
+        // ARKit goes +x then −y (left turn) while the map goes +x then +y (right turn): shapes do not match (mirror)
         var t = 0.0
         for i in 0..<60 {
             t += 0.2
@@ -109,7 +109,7 @@ final class ARNavAlignerTests: XCTestCase {
         XCTAssertNotEqual(al.status, .ready)
     }
 
-    /// 真实的定位轨迹有抖动、步长也不准：地图位置 ±40 cm 抖动、整体长 8% 时仍应对齐。
+    /// Real positioning tracks jitter and step length is off: should still align with ±40 cm map-position jitter and 8% overall length error.
     func testNoisyRealisticTrackStillAligns() {
         let al = ARNavAligner()
         let pts = walk(phi: 2.0, o: Point2(-400, 900), steps: 80)
@@ -138,7 +138,7 @@ final class ARNavAlignerTests: XCTestCase {
         XCTAssertEqual(s.last!.x, 1000, accuracy: 0.1)
         XCTAssertEqual(s.last!.y, 200, accuracy: 0.1)
         XCTAssertTrue(RouteAhead.slice([Point2(0, 0)], from: .zero, lengthCm: 100).isEmpty)
-        // 已经在终点
+        // Already at the destination
         XCTAssertTrue(RouteAhead.slice(route, from: Point2(1000, 1000), lengthCm: 500).isEmpty)
     }
 }

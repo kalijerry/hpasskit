@@ -1,49 +1,49 @@
 import Foundation
 import HPASSKit
 
-// 定位精度评估：建图会话生成磁场图 + 蓝牙指纹，测试会话冷启动回放，和各自的采集轨迹比。
+// Positioning accuracy evaluation: build sessions produce the field map + BLE fingerprints; test sessions are replayed from a cold start and compared with their own survey trajectories.
 //
 //   swift run -c release hpass-eval --map map.json --build s1,s2 --test t1,t2 [--no-ble] [--json report.json]
 //
-// 会话目录里要有 imu.csv、arkit_pose.csv、anchors.csv（建图采集会话的格式），mag_raw.csv / ble.csv 可选。
+// Session directories need imu.csv, arkit_pose.csv, anchors.csv (the survey session format); mag_raw.csv / ble.csv are optional.
 //
-//   --motion poses|pdr-imu        粒子滤波的运动：位姿（默认）/ 真实 IMU 计步推算（同 App 实时定位页的 FusionEngine 配置）
-//   --start-heading truth|unknown 已知起点（--oracle-start）的起步朝向：真值前 1.5 m 方向（默认）/ 整圆撒开
-//   --no-reference               冷启动计步回放不读真值、不按参考时段裁切；CSV 的参考列留空
-//   --track-out track.csv         每个运动节拍一行估计 + 参考（tools/lab/office_metrics.py 用）
-//   --vector-forward-audit       本机管道回放三轴短名单和后续独立证据，输出仅供离线评分
-//   --vector-retrieval-audit     只接收本机管道内的测绘矢量与盲测传感器窗口，核对候选检索
-//   --sequence-audit-out audit.json  盲测首个就绪地磁窗口的限额检索和离线穷举
-//   --sequence-audit-min-cm cm  只在指定累积惯导路程后取首个就绪窗口
-//   --sequence-audit-field-out field.json  审计专用的全精度地磁图
-//   --sequence-geometry-in windows.json --sequence-geometry-out scores.json  离线形状对照，地图须含 magField
-//   --sequence-offset-audit-in windows.json --sequence-offset-audit-out scores.json  离线固定整图位姿的偏移先验对照
-//   --magnetic-waypoint-in timestamps.json --magnetic-waypoint-out features.json  只回放传感器与地磁特征
-//   --carry-motion                pdr-imu 时打开携带无关的运动模型 + 粒子按携带模式重撒 + 步长 K 在线标定（App 同一套接法）
-//   --walking-direction           在小地图无罗盘 PDR 档显式打开混合估计（默认保留 #109）
-//   --stationary-freeze           pdr-imu 时打开静止冻结（惯导说没在动就算静止；办公室坐着不动用，配合 --rooms）
-//   --dr-dump dr.csv              诊断：只对 --test 跑纯计步推算（起点 / 朝向取参考轨迹），逐拍写 CSV，给 tools/bench/dr_decompose.py 拆误差
-//   --residuals res.csv           只导出测试会话「实测特征 vs 地图在参考位置」的残差（含参考坐标），不跑定位；
-//                                 没有 truth.csv 的会话用它自己的锚点对齐当参考（留一法，tools/bench/map_cv.py 用）
-//   --field-out field.json        把建好的磁场图（magField 节点）写出来
-//   --carry-k                     pdr-imu + --carry-motion 时按 App 的做法跨会话带着在线标定学到的分模式步长 K（StepScaleStore）：
-//                                 测试会话按开始时间排序依次回放，第 k 次回放的每个会话从前一个会话结束时学到的 K 开始
-//                                 （第一个会话从 --k-state 读到的、或空 = App 第一次用）。报告带 sequenceIndex
-//   --k-state k.json              --carry-k 的初始 / 结束状态（每次回放一份；文件存在就先读，回放完写回）：留一法逐折串起来用
-//   --vio-k                       --carry-k 时每个测试会话回放（摄像头关）之后，再用它自己的 ARKit 位姿按 App 的视觉里程计标定
-//                                 学一遍 K（这段路当时若是开着摄像头增强定位，App 会学到的；App 测绘时不学 K），带给下一个会话。合成位姿（公开数据集）别用
-//   --posterior-k                 对照：按原来的做法把粒子步长比例后验写进 K（StepScaleCalibrator.learnFromPosterior）
-//   --startup-stride-adaptation   实验：用当前已确认的步态信息补偿起步段，默认关闭
-//   --step-scale x                诊断：惯导步长整体乘 x（FusionConfig.stepLengthScale）
-//   --odo-out odo.csv             诊断：纯推算 + 参考 + 估计 + 粒子步长比例及步长 K；
-//                                 有粒子预测时附航向散布和触墙提案计数
-//   --no-compass-free-heading     对照实验：关闭小地图无罗盘产品档，允许使用旧档罗盘
-//   --fill-radius cm / --gp-length cm / --fill gp|idw   磁场图补空格的试验开关（默认 = 产品设置 150 / 100 / gp）
-//   --no-tracking-calibration / --tracking-temperature T   跟踪似然的地图标定：不标定（老地图）/ 直接给温度（默认建图会话两折交叉验证标定）
-//   --correlated-likelihood / --no-correlated-likelihood   强制使用 / 禁用 Bz、Bh 相关残差似然；
-//                                 不传则沿用产品配置档。噪声参数未按场地拟合：
+//   --motion poses|pdr-imu        particle filter motion: poses (default) / real IMU step dead reckoning (same FusionEngine config as the App's live positioning page)
+//   --start-heading truth|unknown start heading for a known start (--oracle-start): direction of the first 1.5 m of truth (default) / spread over the full circle
+//   --no-reference               cold-start step replay reads no truth and does not crop to the reference span; CSV reference columns stay empty
+//   --track-out track.csv         one row per motion tick with estimate + reference (used by tools/lab/office_metrics.py)
+//   --vector-forward-audit       replay the 3-axis shortlist and later independent evidence through the on-device pipeline; output is for offline scoring only
+//   --vector-retrieval-audit     feed only surveyed vectors and blind-test sensor windows from the on-device pipeline; check candidate retrieval
+//   --sequence-audit-out audit.json  bounded retrieval and offline exhaustive search for the first ready magnetic window of a blind test
+//   --sequence-audit-min-cm cm  take the first ready window only after this much accumulated inertial path
+//   --sequence-audit-field-out field.json  full-precision magnetic map for the audit only
+//   --sequence-geometry-in windows.json --sequence-geometry-out scores.json  offline shape comparison; the map must contain magField
+//   --sequence-offset-audit-in windows.json --sequence-offset-audit-out scores.json  offline offset-prior comparison at a fixed whole-map pose
+//   --magnetic-waypoint-in timestamps.json --magnetic-waypoint-out features.json  replay sensors and magnetic features only
+//   --carry-motion                with pdr-imu: carry-agnostic motion model + particle respawn on carry-mode change + online step-scale K calibration (same wiring as the App)
+//   --walking-direction           explicitly enable the blended estimate in the small-map compass-free PDR profile (default keeps #109)
+//   --stationary-freeze           with pdr-imu: enable stationary freeze (stationary when inertial says not moving; for sitting still in the office, use with --rooms)
+//   --dr-dump dr.csv              diagnostic: pure step dead reckoning on --test only (start / heading from the reference track), CSV per tick, for tools/bench/dr_decompose.py
+//   --residuals res.csv           only export test-session residuals \"measured feature vs map at reference position\" (with reference coordinates), no positioning;
+//                                 sessions without truth.csv use their own anchor alignment as reference (leave-one-out, used by tools/bench/map_cv.py)
+//   --field-out field.json        write the built field map (magField nodes)
+//   --carry-k                     with pdr-imu + --carry-motion: carry the per-mode step scale K learned online across sessions like the App (StepScaleStore):
+//                                 test sessions are replayed in start-time order; in run k each session starts from the K learned at the end of the previous one
+//                                 (the first session starts from --k-state, or empty = first App use). The report carries sequenceIndex
+//   --k-state k.json              initial / final state for --carry-k (one per run; read first if it exists, written back after replay): chains leave-one-out folds
+//   --vio-k                       with --carry-k: after each test-session replay (camera off), learn K again from its own ARKit poses like the App's visual-odometry calibration
+//                                 (what the App would learn had the camera-assisted mode been on; the App does not learn K while surveying) and pass it on. Do not use with synthetic poses (public datasets)
+//   --posterior-k                 comparison: write the particle step-scale posterior into K the old way (StepScaleCalibrator.learnFromPosterior)
+//   --startup-stride-adaptation   experimental: compensate the start-up stretch with confirmed gait information; off by default
+//   --step-scale x                diagnostic: multiply inertial step length by x (FusionConfig.stepLengthScale)
+//   --odo-out odo.csv             diagnostic: pure dead reckoning + reference + estimate + particle step-scale ratio and step K;
+//                                 with particle prediction also heading spread and wall-hit proposal counts
+//   --no-compass-free-heading     comparison: disable the small-map compass-free product profile and allow the old compass profile
+//   --fill-radius cm / --gp-length cm / --fill gp|idw   field-map gap-filling experiment switches (default = product setting 150 / 100 / gp)
+//   --no-tracking-calibration / --tracking-temperature T   map calibration of the tracking likelihood: none (old maps) / given temperature (default: two-fold cross-validation on build sessions)
+//   --correlated-likelihood / --no-correlated-likelihood   force on / off the correlated-residual likelihood for Bz, Bh;
+//                                 if neither is given, the product profile applies. Noise parameters are not fitted per site:
 //   --c1-sigma-v µT  --c1-sigma-e µT  --c1-ell-cm cm  --c1-qb µT²/m  --c1-sigma-b0 µT
-//   纯计步、无罗盘 / 无蓝牙冷启动对照：两组都加 --motion pdr-imu --no-cold-compass --no-ble。
+//   Pure-step, compass-free / BLE-free cold-start comparison: add --motion pdr-imu --no-cold-compass --no-ble to both arms.
 
 func arg(_ name: String) -> String? {
     guard let i = CommandLine.arguments.firstIndex(of: name), i + 1 < CommandLine.arguments.count else { return nil }
@@ -109,7 +109,7 @@ func correlatedParameters() -> CorrelatedResidualModel.Parameters? {
     let args = CommandLine.arguments
     let enabled = args.contains("--correlated-likelihood")
     if enabled && args.contains("--no-correlated-likelihood") {
-        print("不能同时指定 --correlated-likelihood 和 --no-correlated-likelihood")
+        print("cannot pass both --correlated-likelihood and --no-correlated-likelihood")
         exit(2)
     }
     let defaults = CorrelatedResidualModel.Parameters.exploratory
@@ -121,7 +121,7 @@ func correlatedParameters() -> CorrelatedResidualModel.Parameters? {
     for (i, key) in args.enumerated() where key.hasPrefix("--c1-") {
         guard enabled, values[key] != nil, i + 1 < args.count,
               let v = Double(args[i + 1]), v.isFinite else {
-            print("参数 \(key) 需要 --correlated-likelihood 和有效的数值")
+            print("parameter \(key) needs --correlated-likelihood and a valid number")
             exit(2)
         }
         values[key] = v
@@ -130,14 +130,14 @@ func correlatedParameters() -> CorrelatedResidualModel.Parameters? {
     guard let model = CorrelatedResidualModel.Parameters(observationSigmaUT: values["--c1-sigma-v"]!,
             mapErrorSigmaUT: values["--c1-sigma-e"]!, correlationLengthCm: values["--c1-ell-cm"]!,
             biasVariancePerMeter: values["--c1-qb"]!, initialBiasSigmaUT: values["--c1-sigma-b0"]!) else {
-        print("C1 的白噪声和相关长度须为正，其他噪声参数须非负")
+        print("C1 white noise and correlation length must be positive; other noise parameters must be non-negative")
         exit(2)
     }
-    print("C1 地磁似然：" + values.keys.sorted().map { "\($0) \(values[$0]!)" }.joined(separator: " "))
+    print("C1 magnetic likelihood: " + values.keys.sorted().map { "\($0) \(values[$0]!)" }.joined(separator: " "))
     return model
 }
 
-// 逗号分隔的会话目录；某项下面没有 imu.csv 就当成「会话的父目录」，展开成所有子目录（公开数据集基准用）
+// Comma-separated session directories; an entry without imu.csv is treated as a parent of sessions and expanded into all subdirectories (public dataset benchmarks)
 func list(_ s: String?) -> [URL] {
     (s ?? "").split(separator: ",").flatMap { part -> [URL] in
         let u = URL(fileURLWithPath: String(part))
@@ -162,7 +162,7 @@ if let path = arg("--magnetic-waypoint-in") {
         try encoder.encode(results).write(to: URL(fileURLWithPath: output), options: .atomic)
         exit(0)
     } catch {
-        print("磁场路标诊断失败：\(error)")
+        print("magnetic waypoint diagnostic failed: \(error)")
         exit(1)
     }
 }
@@ -188,7 +188,7 @@ if let input = arg("--pdr-only-in") {
     }
 }
 guard let mapPath = arg("--map") else {
-    print("用法：hpass-eval --map map.json --build 会话1,会话2 --test 会话3,会话4 [--no-ble] [--json 输出.json]")
+    print("usage: hpass-eval --map map.json --build session1,session2 --test session3,session4 [--no-ble] [--json out.json]")
     exit(2)
 }
 do {
@@ -253,7 +253,7 @@ do {
         try (rows.joined(separator: "\n") + "\n").write(toFile: path, atomically: true, encoding: .utf8)
         exit(0)
     }
-    // 诊断：--test 的每个会话只跑纯计步推算（不建图、不定位），逐拍和参考轨迹一起写成 CSV（tools/bench/dr_decompose.py 拆误差）
+    // Diagnostic: run only pure step dead reckoning for each --test session (no map build, no positioning), write each tick with the reference track to CSV (tools/bench/dr_decompose.py)
     if let dp = arg("--dr-dump") {
         var lines = [DeadReckoningDump.csvHeader]
         for t in list(arg("--test")) {
@@ -261,90 +261,90 @@ do {
             lines += DeadReckoningDump.csvLines(session: t.lastPathComponent, rows: rows)
         }
         try (lines.joined(separator: "\n") + "\n").write(toFile: dp, atomically: true, encoding: .utf8)
-        print("纯推算已写到 \(dp)")
+        print("pure dead reckoning written to \(dp)")
         exit(0)
     }
     let build = list(arg("--build")), test = list(arg("--test"))
-    guard !build.isEmpty, !test.isEmpty else { print("--build 和 --test 都要给"); exit(2) }
+    guard !build.isEmpty, !test.isEmpty else { print("both --build and --test are required"); exit(2) }
     let overlap = Set(build.map { $0.resolvingSymlinksInPath().standardizedFileURL })
         .intersection(test.map { $0.resolvingSymlinksInPath().standardizedFileURL })
     if blindTrack && !overlap.isEmpty { print("--blind-track requires disjoint build and test sessions"); exit(2) }
-    if !overlap.isEmpty { print("⚠️ 有会话同时在建图和测试里：\(overlap.map(\.lastPathComponent))，结果会偏乐观") }
-    // 标签位置表：建图时和 hpass-build 一样用来修正轨迹 / 质量筛选，测试时用来修正参考轨迹
+    if !overlap.isEmpty { print("⚠️ sessions in both build and test: \(overlap.map(\.lastPathComponent)); results will be optimistic") }
+    // Tag position table: used during build like hpass-build to correct tracks / screen quality, and during test to correct reference tracks
     var refTags: [String: Point2]?
     if let p = arg("--tag-locations") ?? arg("--esl-locations"), let t = try? String(contentsOfFile: p, encoding: .utf8) {
         let locs = TagLocations.parse(t, map: map)
         var tp: [String: Point2] = [:]
         for e in locs { if let q = e.position { tp[e.id] = q } }
         refTags = tp
-        print("参考轨迹：用标签锚定修正")
+        print("reference tracks: corrected with tag anchors")
     }
-    // 磁场图默认用云端出图同一份流水线（MultiSessionFusion.buildProduction）的融合核心：全局解偏移 + 标签修正，
-    // 不做质量筛选、不排除和主体连不上的分量（原因见 SessionEvaluator.MapBuild.fusion）；
-    // --map-build production = 和云端完全一样（磁场图只用主体分量）；sequential = 手机上按顺序逐个对齐的老办法
+    // By default the field map uses the fusion core of the cloud build pipeline (MultiSessionFusion.buildProduction): global offset solve + tag correction,
+    // without quality screening and without dropping components disconnected from the main body (see SessionEvaluator.MapBuild.fusion);
+    // --map-build production = exactly like the cloud (field map from the main component only); sequential = old phone-side sequential alignment
     let modes: [String: SessionEvaluator.MapBuild] = ["sequential": .sequential, "production": .production, "fusion": .fusion]
     let mapMode = modes[arg("--map-build") ?? "fusion"] ?? .fusion
-    // --wifi：Wi-Fi 冷启动（只有 Android 能扫 Wi-Fi；见 WiFiColdStartProfile），用建图会话的 wifi.csv 建指纹
+    // --wifi: Wi-Fi cold start (only Android can scan Wi-Fi; see WiFiColdStartProfile), fingerprints built from build sessions' wifi.csv
     let useWiFi = CommandLine.arguments.contains("--wifi")
-    // 磁场图补空格的试验开关（默认 = 产品的设置）
+    // Field-map gap-filling experiment switches (default = product settings)
     if let v = arg("--fill-radius").flatMap(Double.init) { MagneticFieldBuilder.defaultFillRadiusCm = v }
     if let v = arg("--fill").flatMap(MagneticFieldBuilder.FillMethod.init(rawValue:)) { MagneticFieldBuilder.defaultFillMethod = v }
     if let v = arg("--gp-length").flatMap(Double.init) { MagneticFieldBuilder.defaultGPLengthCm = v }
-    // --vector-cold-start：冷启动时接三轴序列（建图会话的三轴样本建三轴磁图和粗检索，核验过的位姿一次性混进粒子）
+    // --vector-cold-start: attach the 3-axis sequence at cold start (build sessions' 3-axis samples build the 3-axis map and coarse lookup; verified poses are mixed into the particles once)
     let useVectorColdStart = CommandLine.arguments.contains("--vector-cold-start")
     let built = try SessionEvaluator.buildMaps(sessions: build, map: map, mode: mapMode, tagPositions: refTags ?? [:],
                                                withWiFi: useWiFi, withVector: useVectorColdStart)
     var field = built.field
     let bleMap = built.ble
-    // 跟踪似然的地图标定（和 hpass-build 出图时同一份，见 SessionEvaluator.trackingCalibration）。只有已知起点的跟踪用得到，
-    // 冷启动不算（省时间）。--tracking-temperature T 直接给（≤ 0 = 不标定），--no-tracking-calibration = 老地图（不带标定）
+    // Map calibration of the tracking likelihood (same as hpass-build, see SessionEvaluator.trackingCalibration). Only known-start tracking uses it;
+    // cold start skips it (saves time). --tracking-temperature T gives it directly (≤ 0 = none), --no-tracking-calibration = old map (no calibration)
     if let v = arg("--tracking-temperature").flatMap(Double.init) {
         field.trackingTemperature = v > 0 ? v : nil
     } else if CommandLine.arguments.contains("--oracle-start") && !CommandLine.arguments.contains("--no-tracking-calibration") {
         let cal = SessionEvaluator.trackingCalibration(sessions: build, map: map, mode: mapMode, tagPositions: refTags ?? [:])
         field.trackingTemperature = cal?.temperature
-        let per = cal?.perDistance.map { String(format: "%.1f m：%d 窗、LLR %.2f、T %.1f", $0.distanceCm / 100, $0.windows, $0.meanLLR, $0.temperature) }
-        print("跟踪似然标定：" + (cal.map { String(format: "温度 %.1f", $0.temperature)
-            + ($0.temperature <= TrackingCalibration.maxTemperature ? "（计步跟踪用粒子偏移似然）" : "（超过 \(Int(TrackingCalibration.maxTemperature))，照旧）") } ?? "没标定")
-              + (per.map { "；" + $0.joined(separator: "，") } ?? ""))
+        let per = cal?.perDistance.map { String(format: "%.1f m: %d windows, LLR %.2f, T %.1f", $0.distanceCm / 100, $0.windows, $0.meanLLR, $0.temperature) }
+        print("tracking likelihood calibration: " + (cal.map { String(format: "temperature %.1f", $0.temperature)
+            + ($0.temperature <= TrackingCalibration.maxTemperature ? " (step tracking uses particle offset likelihood)" : " (above \(Int(TrackingCalibration.maxTemperature)), unchanged)") } ?? "not calibrated")
+              + (per.map { "; " + $0.joined(separator: ", ") } ?? ""))
     }
     for r in built.reports {
-        let off = r.offsetUT.map { String(format: "，偏移 |B| %+.1f Bz %+.1f Bh %+.1f µT", $0.total, $0.vertical, $0.horizontal) } ?? ""
-        print("建图 \(r.name)：样本 \(r.samplesUsed)" + off + (r.warnings.isEmpty ? "" : "，⚠️ \(r.warnings.joined(separator: "；"))"))
+        let off = r.offsetUT.map { String(format: ", offset |B| %+.1f Bz %+.1f Bh %+.1f µT", $0.total, $0.vertical, $0.horizontal) } ?? ""
+        print("build \(r.name): \(r.samplesUsed) samples" + off + (r.warnings.isEmpty ? "" : ", ⚠️ \(r.warnings.joined(separator: "; "))"))
     }
-    for x in built.rejected { print("建图不用 \(x.name)：\(x.reason)") }
+    for x in built.rejected { print("build skips \(x.name): \(x.reason)") }
     if let f = field.flatness() {
-        print(String(format: "磁场平坦度：1 m 起伏中位 %.1f µT，%.0f%% 的地方 < 2 µT", f.contrastMedianUT, f.flatShare * 100))
+        print(String(format: "field flatness: median 1 m undulation %.1f µT, %.0f%% of places < 2 µT", f.contrastMedianUT, f.flatShare * 100))
     }
-    var summary = "建图：\(build.count) 个会话，"
-    summary += mapMode == .production ? "合格 \(build.count - built.rejected.count) 个" : "不做质量筛选"
-    summary += "，\(built.components) 个连通分量"
+    var summary = "Build: \(build.count) sessions, "
+    summary += mapMode == .production ? "\(build.count - built.rejected.count) accepted" : "no quality screening"
+    summary += ", \(built.components) connected components"
     if !built.offMain.isEmpty {
-        summary += "，不在主体里 \(built.offMain.count) 个"
-        summary += built.magExcluded.isEmpty ? "（仍在磁场图里；云端出图会排除）" : "（磁场图没用）"
+        summary += ", \(built.offMain.count) off the main body"
+        summary += built.magExcluded.isEmpty ? " (still in the field map; the cloud build excludes them)" : " (not used in the field map)"
     }
-    summary += "，磁场 \(field.coveredCells) 格"
-    if let v = built.vector { summary += "，三轴磁图 \(v.field.supportedPatchCount) 格，粗检索 \(v.indexCells.count) 格" } else if useVectorColdStart { summary += "，三轴磁图没建" }
-    if let t = field.trackingTemperature { summary += String(format: "，跟踪似然标定温度 %.1f", t) }
+    summary += ", field \(field.coveredCells) cells"
+    if let v = built.vector { summary += ", 3-axis map \(v.field.supportedPatchCount) cells, coarse lookup \(v.indexCells.count) cells" } else if useVectorColdStart { summary += ", 3-axis map not built" }
+    if let t = field.trackingTemperature { summary += String(format: ", tracking likelihood temperature %.1f", t) }
     print(summary)
-    print("磁场图：有数据 \(field.coveredCells) 格；蓝牙指纹：\(bleMap.map { "\($0.tags.count) 个标签" } ?? "无")")
+    print("field map: \(field.coveredCells) cells with data; BLE fingerprint: \(bleMap.map { "\($0.tags.count) tags" } ?? "none")")
     if useWiFi {
-        guard let w = built.wifi else { print("--wifi：建图会话里没有 Wi-Fi 扫描（wifi.csv）"); exit(2) }
-        print("Wi-Fi 指纹：\(w.entries.count) 次扫描")
+        guard let w = built.wifi else { print("--wifi: no Wi-Fi scans (wifi.csv) in the build sessions"); exit(2) }
+        print("Wi-Fi fingerprint: \(w.entries.count) scans")
     }
     if CommandLine.arguments.contains("--old-ble") { BLEAssist.defaultTagRanges = false }
     if CommandLine.arguments.contains("--no-pregate") { BLEAssist.defaultPreGate = false }
     if CommandLine.arguments.contains("--no-covgate") { BLEAssist.defaultCoverageGate = false }
     if CommandLine.arguments.contains("--fixed-ble-ranges") { BLEAssist.defaultLearnedRanges = false }
     if let r = bleMap?.learnedRanges {
-        print("蓝牙标签范围（学到的，P90）：" + r.map { "≥\(Int($0.minRssi)) dBm \(Int($0.rangeCm / 100)) m" }.joined(separator: "，"))
+        print("BLE tag ranges (learned, P90): " + r.map { "≥\(Int($0.minRssi)) dBm \(Int($0.rangeCm / 100)) m" }.joined(separator: ", "))
     }
     var ble = CommandLine.arguments.contains("--no-ble") ? nil : bleMap
     if ble != nil, let p = arg("--tag-locations") ?? arg("--esl-locations"), let t = try? String(contentsOfFile: p, encoding: .utf8) {
         ble = TagLocations.seededBLEMap(TagLocations.parse(t, map: map), learned: bleMap)
-        print("蓝牙底图：标签位置表 + 学到的，\(ble!.tags.count) 个标签")
+        print("BLE base map: tag position table + learned, \(ble!.tags.count) tags")
     }
-    // 诊断：把建好的磁场图（magField 节点）写出来
+    // Diagnostic: write the built field map (magField nodes)
     if let fp = arg("--field-out") {
         try JSONSerialization.data(withJSONObject: field.jsonObject()).write(to: URL(fileURLWithPath: fp))
     }
@@ -352,7 +352,7 @@ do {
         try JSONSerialization.data(withJSONObject: SequenceGeometryAudit.fieldObject(field), options: [.sortedKeys])
             .write(to: URL(fileURLWithPath: fp), options: .atomic)
     }
-    // 诊断：只导出测试会话「实测特征 vs 地图在参考位置」的残差（每 50 cm 一条），不跑定位
+    // Diagnostic: only export test-session residuals \"measured feature vs map at reference position\" (one per 50 cm), no positioning
     if let rp = arg("--residuals") {
         var csv = "session,t_ms,path_cm,f_total,f_vertical,f_horizontal,m_total,m_vertical,m_horizontal,s_total,s_vertical,s_horizontal,ref_x,ref_y" + "\n"
         func f3(_ v: MagneticFeature?) -> String {
@@ -365,35 +365,35 @@ do {
             }
         }
         try csv.write(toFile: rp, atomically: true, encoding: .utf8)
-        print("残差已写到 \(rp)")
+        print("residuals written to \(rp)")
         exit(0)
     }
-    // --rooms：办公室地图（有单元 / 门 / 墙）用房间约束（不经门不能换房间）并在估计里带房间，见 RoomGraph
+    // --rooms: office maps (with units / doors / walls) use the room constraint (no room change without a door) and carry the room in the estimate, see RoomGraph
     let useRooms = CommandLine.arguments.contains("--rooms")
-    // --no-walkable：诊断，粒子滤波不用可走区域（不撞墙、没有通道走向先验），看墙对某个量（例如步长比例后验）的影响
+    // --no-walkable: diagnostic; the particle filter ignores the walkable area (no wall hits, no corridor direction prior) to see the walls' effect on a quantity (e.g. the step-scale posterior)
     let walk = CommandLine.arguments.contains("--no-walkable") ? nil : SessionEvaluator.walkable(map, rooms: useRooms)
-    if useRooms { print(walk?.rooms.map { "房间约束：\($0.rooms.count) 个单元、\($0.doors.count) 扇门、\($0.openSeams) 段没墙的分界" } ?? "房间约束：地图没有单元，不用") }
+    if useRooms { print(walk?.rooms.map { "room constraint: \($0.rooms.count) units, \($0.doors.count) doors, \($0.openSeams) open boundaries without walls" } ?? "room constraint: map has no units, not used") }
     var out: [EvalReport] = []
-    // 粒子滤波有随机性（加上字典遍历顺序每次不同），单次结果波动很大：--runs N 跑 N 次（不同随机种子），报中位和范围
+    // The particle filter is random (plus dictionary iteration order differs each run), so single results vary a lot: --runs N runs N times (different seeds) and reports median and range
     let runs = max(Int(arg("--runs") ?? "1") ?? 1, 1)
-    // 运动来源（只影响 --oracle-start 的跟踪配置档，见 MagneticConfig.tracking）：vio = 视觉里程计，pdr = 计步（默认）
+    // Motion source (only affects the --oracle-start tracking profile, see MagneticConfig.tracking): vio = visual odometry, pdr = steps (default)
     let odoArg = arg("--odometry") ?? "pdr"
-    guard let odometry = OdometrySource(rawValue: odoArg) else { print("--odometry 只能是 vio 或 pdr"); exit(2) }
-    if CommandLine.arguments.contains("--oracle-start") { print("跟踪配置档：\(odometry.rawValue)") }
-    // 粒子滤波的运动从哪来：poses = arkit_pose.csv（默认，老行为；公开数据集是合成漂移）；
-    // pdr-imu = 真实 IMU 走 FusionEngine 计步推算（配置同 App 实时定位页），arkit_pose.csv 可以只有表头
+    guard let odometry = OdometrySource(rawValue: odoArg) else { print("--odometry must be vio or pdr"); exit(2) }
+    if CommandLine.arguments.contains("--oracle-start") { print("tracking profile: \(odometry.rawValue)") }
+    // Where particle motion comes from: poses = arkit_pose.csv (default, old behaviour; public datasets have synthetic drift);
+    // pdr-imu = real IMU through FusionEngine step dead reckoning (same config as the App's live positioning page); arkit_pose.csv may be header-only
     let motionArg = arg("--motion") ?? "poses"
-    guard let motion = SessionEvaluator.MotionSource(rawValue: motionArg) else { print("--motion 只能是 poses 或 pdr-imu"); exit(2) }
-    // 已知起点的起步朝向：truth = 真值前 1.5 m 的方向（默认；等于假定手机-行走夹角 δ≈0，只对手持看屏成立），
-    // unknown = 整圆撒开（口袋 / 包 / 摆臂，不把真值航向漏给滤波器）
+    guard let motion = SessionEvaluator.MotionSource(rawValue: motionArg) else { print("--motion must be poses or pdr-imu"); exit(2) }
+    // Start heading for a known start: truth = direction of the first 1.5 m of truth (default; assumes phone-to-walk angle δ≈0, only true when held looking at the screen),
+    // unknown = spread over the full circle (pocket / bag / swinging arm; does not leak the true heading to the filter)
     let noReference = CommandLine.arguments.contains("--no-reference")
     if noReference && (motion != .pdrIMU || CommandLine.arguments.contains("--oracle-start") || CommandLine.arguments.contains("--vio-k")) {
-        print("--no-reference 只用于冷启动计步回放")
+        print("--no-reference is only for cold-start step replay")
         exit(2)
     }
     let shArg = arg("--start-heading") ?? "truth"
-    guard let startHeading = SessionEvaluator.StartHeading(rawValue: shArg) else { print("--start-heading 只能是 truth 或 unknown"); exit(2) }
-    // 只有旧档才从建图会话估罗盘方位；--no-cold-compass 可单独禁止旧档的罗盘。
+    guard let startHeading = SessionEvaluator.StartHeading(rawValue: shArg) else { print("--start-heading must be truth or unknown"); exit(2) }
+    // Only the old profile estimates the compass bearing from build sessions; --no-cold-compass can disable the old profile's compass on its own.
     let disableCompassFreeHeading = cli.contains("--no-compass-free-heading")
     let walkingDirectionEnabled = cli.contains("--walking-direction") && !cli.contains("--no-walking-direction")
     let oracleStart = cli.contains("--oracle-start")
@@ -402,7 +402,7 @@ do {
     let trackCompass = cli.contains("--track-compass")
     SessionEvaluator.oracleStartSpreadCm = arg("--start-spread").flatMap(Double.init)
     if motion == .pdrIMU, compassFreeProfile {
-        print("航向：小场地无罗盘产品档（" + (walkingDirectionEnabled ? "手机航向 + 行进夹角" : "#109 手机相对航向") + "）")
+        print("heading: small-site compass-free product profile (" + (walkingDirectionEnabled ? "phone heading + walking offset" : "#109 phone-relative heading") + ")")
     } else if !blindTrack, motion == .pdrIMU, map.crosses.isEmpty, trackCompass || !oracleStart, !cli.contains("--no-cold-compass") {
         var ests: [(deg: Double, devDeg: Double, n: Int)] = []
         for d in build {
@@ -410,7 +410,7 @@ do {
             let tr = SurveyMapBuilder(widthCm: map.width, heightCm: map.height, crosses: map.crosses).add(s).track
             if let e = MapBearingEstimator.estimateDeclination(session: s, track: tr, bias: SessionEvaluator.usableAppBias(s)) {
                 ests.append(e)
-                print(String(format: "  罗盘方位 %@：%.0f°（中位偏差 %.0f°，%d 段）", s.name, e.deg, e.devDeg, e.n))
+                print(String(format: "  compass bearing %@: %.0f° (median deviation %.0f°, %d segments)", s.name, e.deg, e.devDeg, e.n))
             }
         }
         if let v = arg("--cold-compass-deg").flatMap(Double.init) {
@@ -418,15 +418,15 @@ do {
         } else if let b = MapBearingEstimator.combine(ests, maxDevDeg: MapBearingEstimator.roomMaxDevDeg) {
             SessionEvaluator.coldCompassDeclinationDeg = b
         }
-        if trackCompass { SessionEvaluator.trackCompassDeclinationDeg = SessionEvaluator.coldCompassDeclinationDeg; print("跟踪罗盘：\(SessionEvaluator.trackCompassDeclinationDeg.map { String(format: "%.0f°", $0) } ?? "地图没朝向，不用")") }
-        print("冷启动罗盘：" + (SessionEvaluator.coldCompassDeclinationDeg.map { String(format: "地图 +y 方位 %.0f°（一半粒子信罗盘）", $0) } ?? "不用（整圆猜朝向）"))
+        if trackCompass { SessionEvaluator.trackCompassDeclinationDeg = SessionEvaluator.coldCompassDeclinationDeg; print("tracking compass: \(SessionEvaluator.trackCompassDeclinationDeg.map { String(format: "%.0f°", $0) } ?? "map has no bearing, not used")") }
+        print("cold-start compass: " + (SessionEvaluator.coldCompassDeclinationDeg.map { String(format: "map +y bearing %.0f° (half the particles trust the compass)", $0) } ?? "not used (heading guessed over the full circle)"))
     }
-    if motion == .pdrIMU { print("运动来源：真实 IMU 计步推算（FusionEngine）" + (CommandLine.arguments.contains("--oracle-start") ? "，起步朝向 \(startHeading.rawValue)" : "")) }
-    // --track-out：每个运动节拍一行（会话、第几次、时刻、估计、是否有把握、不确定度、参考），给 tools/lab/office_metrics.py
+    if motion == .pdrIMU { print("motion source: real IMU step dead reckoning (FusionEngine)" + (CommandLine.arguments.contains("--oracle-start") ? ", start heading \(startHeading.rawValue)" : "")) }
+    // --track-out: one row per motion tick (session, run, time, estimate, confident or not, uncertainty, reference) for tools/lab/office_metrics.py
     let trackOut = arg("--track-out")
-    // --odo-out：诊断用，每个运动节拍的纯推算 + 参考 + 滤波估计；仅真正预测的节拍附航向/触墙诊断。
+    // --odo-out: diagnostic; per motion tick pure dead reckoning + reference + filter estimate; heading / wall-hit diagnostics only on ticks with a real prediction.
     let odoOut = arg("--odo-out")
-    // --diag-out：诊断用，每个运动节拍一行估计 + 参考 + 置信度 + 粒子散布 / 航向散布 / 步长比例（每拍多扫一遍粒子，只给诊断）
+    // --diag-out: diagnostic; one row per motion tick with estimate + reference + confidence + particle spread / heading spread / step-scale ratio (one extra particle pass per tick, diagnostics only)
     let diagOut = arg("--diag-out")
     if diagOut != nil { SessionEvaluator.trackDiagnostics = true }
     var diagLines = ["session,run,t_ms,est_x,est_y,converged,unc_cm,ref_x,ref_y,confidence,spread_cm,heading_spread_deg,scale_median,scale_sigma,odo_x,odo_y,heading_hist,spread_est_cm,mean_x,mean_y"]
@@ -445,9 +445,9 @@ do {
     let carryMotion = CommandLine.arguments.contains("--carry-motion")
     let stationaryFreeze = CommandLine.arguments.contains("--stationary-freeze")
     if motion == .pdrIMU && (carryMotion || stationaryFreeze) {
-        print("运动模型：" + [carryMotion ? "携带无关（按携带模式重撒 + K 在线标定）" : nil, stationaryFreeze ? "静止冻结" : nil].compactMap { $0 }.joined(separator: "，"))
+        print("motion model: " + [carryMotion ? "carry-agnostic (respawn by carry mode + online K calibration)" : nil, stationaryFreeze ? "stationary freeze" : nil].compactMap { $0 }.joined(separator: ", "))
     }
-    // --carry-k：测试会话按开始时间（imu.csv 第一个时刻）排序，每次回放各自带着学到的 K 往下传
+    // --carry-k: test sessions sorted by start time (first imu.csv timestamp); each run passes on the K it learned
     let carryK = CommandLine.arguments.contains("--carry-k")
     let vioK = CommandLine.arguments.contains("--vio-k")
     let fixedStepScale = arg("--step-scale").flatMap(Double.init) ?? 1
@@ -463,7 +463,7 @@ do {
         return lines.count > 1 ? Int64(lines[1].split(separator: ",").first ?? "") ?? 0 : 0
     }
     let orderedTest = carryK ? test.sorted { (firstImuMs($0), $0.lastPathComponent) < (firstImuMs($1), $1.lastPathComponent) } : test
-    if carryK { print("跨会话带 K：\(orderedTest.count) 个测试会话按时间顺序回放（之前已回放 \(kState.sessions) 个）") }
+    if carryK { print("carry K across sessions: \(orderedTest.count) test sessions replayed in time order (\(kState.sessions) replayed before)") }
     for (ti, t) in orderedTest.enumerated() {
         var rs: [EvalReport] = []
         for k in 0..<runs {
@@ -486,12 +486,12 @@ do {
                 if CommandLine.arguments.contains("--wall-slide") { cfg.wallSlide = true }
                 if useRooms { cfg.roomConstraints = true; cfg.reportRoom = true }
                 if disableCompassFreeHeading { cfg.compassFreeHeading = false }
-                // 似然标定的试验开关（默认不给 = 用配置档里的值）
+                // Likelihood calibration experiment switches (not given = profile values)
                 if let v = arg("--obs-sigma-floor").flatMap(Double.init) { cfg.observationSigmaFloorUT = v }
                 if let v = arg("--mag-corr-cm").flatMap(Double.init) { cfg.magneticCorrelationCm = v }
                 if let v = arg("--converged-mag-weight").flatMap(Double.init) { cfg.convergedMagWeight = v }
-                // 每个粒子自己估偏移（MagneticConfig.particleOffsetFilter）的试验开关
-                // （只改跟踪配置档：冷启动的配置档不动）
+                // Experiment switches for per-particle offset estimation (MagneticConfig.particleOffsetFilter)
+                // (tracking profile only; the cold-start profile is untouched)
                 if cfg.trackingOdometry != nil, let v = arg("--particle-offset").flatMap(Int.init) { cfg.particleOffsetFilter = v != 0 }
                 if let v = arg("--po-q").flatMap(Double.init) { cfg.particleOffsetWalkVarUT2 = v }
                 if let v = arg("--po-r").flatMap(Double.init) { cfg.particleOffsetWhiteVarUT2 = v }
@@ -503,7 +503,7 @@ do {
                 if let v = arg("--lost-confidence-prior").flatMap(Double.init) { cfg.lostConfidenceWithExternalPrior = v }
                 if let v = arg("--confidence-scale").flatMap(Double.init) { cfg.confidenceScaleCm = v }
                 if let v = arg("--cluster-radius").flatMap(Double.init) { cfg.clusterRadiusCm = v }
-                // 运动模型的试验开关（默认不给 = 用配置档里的值）
+                // Motion model experiment switches (not given = profile values)
                 if let v = arg("--init-scale-sigma").flatMap(Double.init) { cfg.initialScaleSigma = v }
                 if let v = arg("--scale-walk").flatMap(Double.init) { cfg.scaleWalkPerM = v }
                 if let v = arg("--heading-walk").flatMap(Double.init) { cfg.headingBiasWalkDegPerM = v }
@@ -519,16 +519,16 @@ do {
                 if let w = arg("--ble-soft-weight").flatMap(Double.init) { cfg.bleSoftPriorWeight = w }
                 if let w = arg("--ble-soft-sigma").flatMap(Double.init) { cfg.bleSoftPriorSigmaCm = w }
                 if let w = arg("--ble-soft-range-weight").flatMap(Double.init) { cfg.bleSoftRangeWeight = w }
-                // 冷启动收敛门的单项覆盖（实验用；--cold-gate 打开推荐值，这几项再改其中一项）
+                // Single-item overrides of the cold-start convergence gate (experimental; --cold-gate enables the recommended values, these change one of them)
                 if let v = arg("--cold-min-path").flatMap(Double.init) { cfg.coldMinPathCm = v }
                 if let v = arg("--cold-mode-ratio").flatMap(Double.init) { cfg.coldModeRatio = v }
                 if let v = arg("--cold-streak").flatMap(Int.init) { cfg.coldMinStreak = v }
                 if let v = arg("--cold-ess").flatMap(Double.init) { cfg.coldMinEffectiveRatio = v }
                 if let v = arg("--cold-temp").flatMap(Double.init) { cfg.coldSearchTemperature = v }
-                // 只靠地磁的冷启动不报位置（产品决定，见 MagneticConfig.magOnlyColdStartReports）
+                // Magnetic-only cold start does not report a position (product decision, see MagneticConfig.magOnlyColdStartReports)
                 if CommandLine.arguments.contains("--no-mag-only-cold-fix") { cfg.magOnlyColdStartReports = false }
                 if let v = arg("--uniform-inject").flatMap(Int.init) { cfg.uniformHeadingForInjection = v != 0 }
-                // 冷启动搜索的试验开关（默认按地图面积取，见 SmallMapColdStart）：粒子数、挑战者开关 / 门限 / 粒子数
+                // Cold-start search experiment switches (default by map area, see SmallMapColdStart): particle count, challenger on/off / threshold / particle count
                 if let v = arg("--cold-particles").flatMap(Int.init) { cfg.coldStartParticleCount = v }
                 cfg.coldSequenceValidation = coldSequence == "1"
                 cfg.coldSequenceVeto = coldSequence == "2"
@@ -541,7 +541,7 @@ do {
             }, seed: UInt64(k + 1), refTagPositions: refTags,
                                                   oracleStart: oracleStart,
                                                   odometry: odometry,
-                                                  // 冷启动收敛门：只在冷启动、还没用过蓝牙先验时起作用；--oracle-start 的跟踪从不用
+                                                  // Cold-start convergence gate: only during cold start before any BLE prior is used; --oracle-start tracking never uses it
                                                   coldStartGate: CommandLine.arguments.contains("--cold-gate"),
                                                   wifi: useWiFi ? built.wifi : nil, motion: motion, startHeading: startHeading,
                                                   carryMotion: carryMotion, stationaryFreeze: stationaryFreeze,
@@ -612,7 +612,7 @@ do {
                     let start = Dictionary(uniqueKeysWithValues: kOut.compactMap { kv in CarryMode(rawValue: kv.key).map { ($0, kv.value) } })
                     let v = try SessionEvaluator.learnStepScalesFromVIO(dir: t, initial: start)
                     kOut = Dictionary(uniqueKeysWithValues: v.scales.map { ($0.key.rawValue, $0.value) })
-                    print("  [K] \(t.lastPathComponent) 视觉里程计标定 \(v.updates) 次，比值 "
+                    print("  [K] \(t.lastPathComponent) visual odometry calibration \(v.updates) updates, ratios "
                           + v.ratios.map { String(format: "%.3f", $0) }.joined(separator: " "))
                 }
                 kState.runs[String(k + 1)] = kOut
@@ -620,7 +620,7 @@ do {
                     d.keys.sorted().map { key in key + " " + String(format: "%.3f", d[key]!) }.joined(separator: " ")
                 }
                 let kInS = Dictionary(uniqueKeysWithValues: kIn.map { ($0.key.rawValue, $0.value) })
-                print("  [K] \(t.lastPathComponent) 第 \(k + 1) 次：开始 \(fmt(kInS)) → 结束 \(fmt(kOut))（吸收 \(r.stepScaleAbsorbed ?? 0) 次）")
+                print("  [K] \(t.lastPathComponent) run \(k + 1): start \(fmt(kInS)) → end \(fmt(kOut)) (absorbed \(r.stepScaleAbsorbed ?? 0) times)")
             }
             if runs == 1 { print(r.line) }
             if let d = r.walkingDirectionDiagnostics { print("\(r.session) run=\(k + 1) \(d.line)") }
@@ -630,41 +630,41 @@ do {
             func summary(_ xs: [Double?], unit: String = " cm") -> String {
                 let v = xs.compactMap { $0 }.sorted()
                 guard !v.isEmpty else { return "—" }
-                return String(format: "%.0f%@（%.0f～%.0f）", v[v.count / 2], unit, v.first!, v.last!)
+                return String(format: "%.0f%@ (%.0f–%.0f)", v[v.count / 2], unit, v.first!, v.last!)
             }
-            print("\(t.lastPathComponent)  \(runs) 次：中位 \(summary(rs.map(\.medianCm)))  P90 \(summary(rs.map(\.p90Cm)))"
-                  + "  首次定位 \(summary(rs.map(\.firstFixM), unit: " m"))  跳 \(summary(rs.map { Double($0.jumps) }, unit: ""))")
-            print("    └ 只看建图覆盖到的地方：中位 \(summary(rs.map(\.inMapMedianCm)))  P90 \(summary(rs.map(\.inMapP90Cm)))"
+            print("\(t.lastPathComponent)  \(runs) runs: median \(summary(rs.map(\.medianCm)))  P90 \(summary(rs.map(\.p90Cm)))"
+                  + "  first fix \(summary(rs.map(\.firstFixM), unit: " m"))  jumps \(summary(rs.map { Double($0.jumps) }, unit: ""))")
+            print("    └ only where the build covers: median \(summary(rs.map(\.inMapMedianCm)))  P90 \(summary(rs.map(\.inMapP90Cm)))"
                   + "  ≤1m \(summary(rs.map { $0.inMapWithin1m.map { $0 * 100 } }, unit: "%"))")
         }
         out.append(contentsOf: rs)
     }
-    // 汇总（所有会话、所有次数的点混在一起）：基准用
+    // Summary (points of all sessions and runs pooled): for benchmarks
     do {
         let errs = out.flatMap(\.errorsCm).sorted()
         let ff = out.compactMap(\.firstFixM).sorted()
         let refN = out.reduce(0) { $0 + $1.refPoints }
         if !errs.isEmpty {
             func q(_ a: [Double], _ p: Double) -> Double { a[min(Int(Double(a.count - 1) * p + 0.5), a.count - 1)] }
-            print(String(format: "【汇总】%d 次回放：中位 %.0f cm  P90 %.0f cm  >5m %.0f%%  ≤2m %.0f%%  定位覆盖 %.0f%%  首次定位中位 %@（%d/%d 次定到）",
+            print(String(format: "[Summary] %d replays: median %.0f cm  P90 %.0f cm  >5m %.0f%%  ≤2m %.0f%%  fix coverage %.0f%%  median first fix %@ (%d/%d fixed)",
                          out.count, q(errs, 0.5), q(errs, 0.9),
                          100 * Double(errs.filter { $0 > 500 }.count) / Double(errs.count),
                          100 * Double(errs.filter { $0 <= 200 }.count) / Double(errs.count),
                          refN > 0 ? 100 * Double(errs.count) / Double(refN) : 0,
                          ff.isEmpty ? "—" : String(format: "%.1f m", q(ff, 0.5)), ff.count, out.count))
-            // 不确定度标定（报的 1σ 是均方根半径：二维高斯时 误差 / 1σ 的中位 0.83、63% 落在 1σ 内、98% 在 2σ 内）和跳点
+            // Uncertainty calibration (the reported 1σ is the RMS radius: for a 2D Gaussian, median error / 1σ is 0.83, 63% within 1σ, 98% within 2σ) and jumps
             let ratios = zip(out.flatMap(\.errorsCm), out.flatMap(\.uncertaintiesCm)).compactMap { $1 > 0 ? $0 / $1 : nil }.sorted()
             let estP = out.reduce(0) { $0 + $1.estPathCm }, refP = out.reduce(0) { $0 + $1.refPathFixCm }
             if !ratios.isEmpty {
-                print(String(format: "【稳健】误差/不确定度 中位 %.2f  1σ 内 %.0f%%  2σ 内 %.0f%%  轨迹长度比 %.2f  跳 >3 m %.2f 次/100 m",
+                print(String(format: "[Robust] error/uncertainty median %.2f  within 1σ %.0f%%  within 2σ %.0f%%  path length ratio %.2f  jumps >3 m %.2f per 100 m",
                              q(ratios, 0.5), 100 * Double(ratios.filter { $0 <= 1 }.count) / Double(ratios.count),
                              100 * Double(ratios.filter { $0 <= 2 }.count) / Double(ratios.count),
                              refP > 0 ? estP / refP : 0, refP > 0 ? Double(out.reduce(0) { $0 + $1.bigJumps }) / (refP / 10_000) : 0))
             }
-        } else { print("【汇总】没有任何定位结果") }
+        } else { print("[Summary] no position results") }
     }
     let all = out.compactMap(\.medianCm)
-    if all.count > 1 { print(String(format: "测试会话中位误差的中位：%.0f cm", all.sorted()[all.count / 2])) }
+    if all.count > 1 { print(String(format: "median of test-session median errors: %.0f cm", all.sorted()[all.count / 2])) }
     if carryK, let p = kStatePath {
         kState.sessions += orderedTest.count
         let enc = JSONEncoder(); enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -672,15 +672,15 @@ do {
     }
     if let p = odoOut {
         try (odoLines.joined(separator: "\n") + "\n").write(toFile: p, atomically: true, encoding: .utf8)
-        print("纯推算轨迹已写到 \(p)（\(odoLines.count - 1) 行）")
+        print("pure dead reckoning track written to \(p) (\(odoLines.count - 1) rows)")
     }
     if let p = diagOut {
         try (diagLines.joined(separator: "\n") + "\n").write(toFile: p, atomically: true, encoding: .utf8)
-        print("诊断轨迹已写到 \(p)（\(diagLines.count - 1) 行）")
+        print("diagnostic track written to \(p) (\(diagLines.count - 1) rows)")
     }
     if let p = trackOut {
         try (trackLines.joined(separator: "\n") + "\n").write(toFile: p, atomically: true, encoding: .utf8)
-        print("逐点轨迹已写到 \(p)（\(trackLines.count - 1) 行）")
+        print("per-point track written to \(p) (\(trackLines.count - 1) rows)")
     }
     if let p = sequenceAuditOut {
         let encoder = JSONEncoder()
@@ -692,6 +692,6 @@ do {
         try enc.encode(out).write(to: URL(fileURLWithPath: j))
     }
 } catch {
-    print("出错：\(error)")
+    print("error: \(error)")
     exit(1)
 }

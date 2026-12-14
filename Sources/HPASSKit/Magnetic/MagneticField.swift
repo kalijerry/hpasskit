@@ -1,6 +1,6 @@
 import Foundation
 
-/// 手动定的点位（地图 JSON 的 `markPoints`），单位 cm。
+/// Manually set points (`markPoints` in the map JSON), in cm.
 public struct MarkPoint: Hashable {
     public var id: String
     public var x: Double
@@ -15,11 +15,11 @@ public struct MarkPoint: Hashable {
     public var position: Point2 { Point2(x, y) }
 }
 
-/// 网格化的地磁场地图：每格存三个特征的均值和标准差。坐标系与场地地图一致（cm，y 向下）。
+/// Gridded geomagnetic map: each cell stores the mean and standard deviation of three features. Same coordinates as the venue map (cm, y down).
 ///
-/// JSON 里挂在地图根节点的 `magField` 下，由 `tools/magmap.py` 生成：
+/// Stored in the map JSON under the root's `magField`, produced by the offline map builder:
 /// `{ "cellCm": 50, "cols": 20, "rows": 20, "cells": [[|B|,Bz,Bh] | null, …], "sigma": [[…] | null, …] }`
-/// 数组按行优先，下标 = row * cols + col。
+/// Arrays are row-major, index = row * cols + col.
 public struct MagneticFieldMap {
     public let widthCm: Double
     public let heightCm: Double
@@ -28,12 +28,12 @@ public struct MagneticFieldMap {
     public let rows: Int
     let cells: [MagneticFeature?]
     let sigmas: [MagneticFeature?]
-    /// 跟踪似然的地图标定（`TrackingCalibration`，建图时用建图会话交叉验证量出）：「每个粒子自己估偏移」的似然在这张图上
-    /// 该除的温度。nil = 没标定（老地图 / 会话太少 / 图上没有米级信息），跟踪照旧用原来的似然。
-    /// 存在地图 JSON 的 magField.trackingTemperature 和地图包的说明里。
+    /// Map calibration of the tracking likelihood (`TrackingCalibration`, measured at build time by cross-validation over survey sessions): the temperature
+    /// to divide the "each particle estimates its own offset" likelihood by on this map. nil = not calibrated (old map / too few sessions / no metre-level information); tracking uses the original likelihood.
+    /// Stored in magField.trackingTemperature of the map JSON and in the map package metadata.
     public var trackingTemperature: Double?
 
-    /// 有数据格子的 |B| 分位数区间（lo、hi 是 0～1）。不到 20 格时 nil。App 用它核对本机磁力计偏置（磁吸附件 / 磁性保护壳）
+    /// |B| quantile range of cells with data (lo, hi in 0–1). nil with fewer than 20 cells. The app uses it to check this phone's magnetometer bias (magnetic accessories / cases)
     public func totalPercentiles(_ lo: Double, _ hi: Double) -> ClosedRange<Double>? {
         let v = cells.compactMap { $0?.total }.sorted()
         guard v.count >= 20 else { return nil }
@@ -51,12 +51,12 @@ public struct MagneticFieldMap {
         self.cols = Int((widthCm / cellCm).rounded(.up))
         self.rows = Int((heightCm / cellCm).rounded(.up))
         precondition(cells.count == cols * rows && sigmas.count == cols * rows,
-                     "magField 的格子数与 cols×rows 不一致")
+                     "magField cell count does not match cols×rows")
         self.cells = cells
         self.sigmas = sigmas
     }
 
-    /// 有数据的格子数。
+    /// Number of cells with data.
     public var coveredCells: Int { cells.reduce(0) { $0 + ($1 == nil ? 0 : 1) } }
     public var totalCells: Int { cols * rows }
 
@@ -64,10 +64,10 @@ public struct MagneticFieldMap {
         p.x >= 0 && p.x <= widthCm && p.y >= 0 && p.y <= heightCm
     }
 
-    /// 在 p 处做双线性插值（以格子中心为采样点）。周围有效格子的权重不足 0.25 时返回 nil。
-    /// 地图在 p 处的 1 m 起伏（µT）：所在格子和 8 个方向 1 m 外的格子三个分量差的 RMS 的平均（至少 2 个方向有数据）。
-    /// 衡量「挪 1 m 读数会变多少」：越小磁场越平、地磁越分不出位置。没有数据时 nil。
-    /// 有数据区域的边上只有一侧邻居，会显得平一些（4 µT/m 的均匀梯度里最外一圈约 1.9 µT）
+    /// Bilinear interpolation at p (cell centres are the sample points). Returns nil when the weight of valid surrounding cells is below 0.25.
+    /// The map's 1 m contrast at p (µT): mean over directions of the RMS difference of the three components between this cell and the cells 1 m away in 8 directions (at least 2 directions with data).
+    /// Measures "how much the reading changes when moving 1 m": smaller means flatter and less distinguishable by geomagnetism. nil without data.
+    /// Cells at the edge of the data region have neighbours on one side only and look flatter (about 1.9 µT on the outermost ring of a uniform 4 µT/m gradient)
     public func localContrast(at p: Point2) -> Double? {
         guard p.x >= 0, p.y >= 0 else { return nil }
         let i = Int(p.x / cellCm), j = Int(p.y / cellCm)
@@ -85,9 +85,9 @@ public struct MagneticFieldMap {
         return cnt >= 2 ? sum / Double(cnt) : nil
     }
 
-    /// 整张图的平坦度：各格 1 m 起伏（`localContrast`）的中位数，和起伏 < `flatThresholdUT` 的格子占比。
-    /// 实测（docs/flat-field-localization.md）：办公室中位 4.4 µT、平的 11%；门店 A 1.2 µT、84%；10 月门店 1.8 µT、57%。
-    /// 起伏中位 < 2 µT 的图上地磁对跟踪几乎没帮助（留一法关掉地磁误差不变），冷启动要走 ~20 m 才认得出位置。格子不到 20 个时 nil
+    /// Flatness of the whole map: median of each cell's 1 m contrast (`localContrast`) and the share of cells with contrast < `flatThresholdUT`.
+    /// Measured: office median 4.4 µT, 11% flat; test store A 1.2 µT, 84%; an earlier store 1.8 µT, 57%.
+    /// On maps with a median contrast < 2 µT geomagnetism barely helps tracking (leave-one-out error unchanged with it off), and cold start needs ~20 m of walking. nil with fewer than 20 cells
     public static let flatThresholdUT: Double = 2
     public func flatness() -> (contrastMedianUT: Double, flatShare: Double, cells: Int)? {
         var cs: [Double] = []
@@ -130,31 +130,31 @@ public struct MagneticFieldMap {
     }
 }
 
-// MARK: - 解析
+// MARK: - Parsing
 
 extension StoreDataLoader {
 
-    /// 从地图 JSON 读地磁场。没有 `magField` 返回 nil；有但格式不对则抛错。
+    /// Read the geomagnetic field from map JSON. Returns nil without `magField`; throws when present but malformed.
     public static func loadMagneticField(_ data: Data) throws -> MagneticFieldMap? {
         guard let root = try unwrap(data) as? [String: Any] else {
-            throw StoreDataError.unsupportedFormat("地图根节点不是对象")
+            throw StoreDataError.unsupportedFormat("map root is not an object")
         }
         guard let mf = root["magField"] as? [String: Any] else { return nil }
         guard let w = num(root["width"]), let h = num(root["height"]), w > 0, h > 0 else {
-            throw StoreDataError.unsupportedFormat("地图缺少 width / height")
+            throw StoreDataError.unsupportedFormat("map lacks width / height")
         }
         guard let cell = num(mf["cellCm"]), cell > 0 else {
-            throw StoreDataError.unsupportedFormat("magField 缺少 cellCm")
+            throw StoreDataError.unsupportedFormat("magField lacks cellCm")
         }
         func feats(_ key: String) throws -> [MagneticFeature?] {
             guard let arr = mf[key] as? [Any] else {
-                throw StoreDataError.unsupportedFormat("magField 缺少 \(key) 数组")
+                throw StoreDataError.unsupportedFormat("magField lacks the \(key) array")
             }
             return try arr.map { item -> MagneticFeature? in
                 if item is NSNull { return nil }
                 guard let v = item as? [Any], v.count == 3,
                       let a = num(v[0]), let b = num(v[1]), let c = num(v[2]) else {
-                    throw StoreDataError.unsupportedFormat("magField.\(key) 的元素必须是 [|B|, Bz, Bh] 或 null")
+                    throw StoreDataError.unsupportedFormat("elements of magField.\(key) must be [|B|, Bz, Bh] or null")
                 }
                 return MagneticFeature(total: a, vertical: b, horizontal: c)
             }
@@ -163,23 +163,23 @@ extension StoreDataLoader {
         let sigmas = try feats("sigma")
         let cols = Int((w / cell).rounded(.up)), rows = Int((h / cell).rounded(.up))
         guard cells.count == cols * rows, sigmas.count == cols * rows else {
-            throw StoreDataError.unsupportedFormat("magField 格子数 \(cells.count) 与 \(cols)×\(rows) 不一致")
+            throw StoreDataError.unsupportedFormat("magField has \(cells.count) cells, expected \(cols)×\(rows)")
         }
         var field = MagneticFieldMap(widthCm: w, heightCm: h, cellCm: cell, cells: cells, sigmas: sigmas)
         field.trackingTemperature = num(mf["trackingTemperature"]).flatMap { $0.isFinite && $0 > 0 ? $0 : nil }
         return field
     }
 
-    /// 地图里磁场的来源：`raw`（原始磁力计减会话偏置中位数）或 `calibrated`（iOS 校准后，旧地图）。
+    /// Source of the field in the map: `raw` (raw magnetometer minus the session median bias) or `calibrated` (iOS calibrated, old maps).
     public static func loadMagSource(_ data: Data) -> String {
         guard let root = try? unwrap(data) as? [String: Any] else { return "calibrated" }
         return root["magSource"] as? String ?? "calibrated"
     }
 
-    /// 从地图 JSON 读手动定的点位（`markPoints`）。没有就返回空数组。
+    /// Read manually set points (`markPoints`) from map JSON. Empty array when absent.
     public static func loadMarkPoints(_ data: Data) throws -> [MarkPoint] {
         guard let root = try unwrap(data) as? [String: Any] else {
-            throw StoreDataError.unsupportedFormat("地图根节点不是对象")
+            throw StoreDataError.unsupportedFormat("map root is not an object")
         }
         let list = root["markPoints"] as? [[String: Any]] ?? []
         return list.compactMap { e in

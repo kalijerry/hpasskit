@@ -1,14 +1,14 @@
 import Foundation
 
-/// 采集分区：把整店的通道切成一块块「一次采得完」的区域（默认每块走线约 1.2 km ≈ 25 分钟），
-/// 每次进采集模式自动分到一块；融合后按涂色算各区域进度，告诉下次该去哪块。
+/// Survey zones: cut the store's aisles into areas that can be surveyed in one go (by default about 1.2 km of walking ≈ 25 minutes per zone),
+/// assign one automatically each time survey mode starts; after fusion, compute each zone's progress from the paint and say which zone to do next.
 ///
-/// - 通道先切成 ≤ pieceCm 的小段（贯穿全场的主通道会被分到沿途的几个区域里）；
-/// - 按小段中心递归二分（沿分布更散的那个方向、按走线长度对半分），直到每块 ≤ targetLaneCm，
-///   得到空间上紧凑的区域；区域按位置从上到下、从左到右编号；
-/// - 下一个区域：先把开了头的（≥ startedFraction）采完；否则选离已采部分最近的（有重叠才能对齐磁场整体偏差）；
-///   全场都没采过就选离我最近的；
-/// - 进区入口：区域里还没怎么采时，给出离它最近的已采过的地方：从那里进，先沿已采路段走 10～20 m。
+/// - aisles are first cut into pieces ≤ pieceCm (main aisles crossing the whole store fall into several zones along the way);
+/// - recursively bisect by piece centres (along the more spread-out direction, halving by walking length) until each zone ≤ targetLaneCm,
+///   giving spatially compact zones; zones are numbered by position top to bottom, left to right;
+/// - next zone: finish one that was started (≥ startedFraction) first; otherwise the one nearest the surveyed part (overlap is needed to align the overall field offset);
+///   if nothing has been surveyed, the one nearest to me;
+/// - zone entry: while a zone is barely surveyed, give the nearest surveyed place to it: enter from there and first walk 10–20 m along surveyed aisles.
 public struct SurveyZones {
     public struct Piece: Codable, Equatable {
         public var corridor: String
@@ -81,15 +81,15 @@ public struct SurveyZones {
             let cy = g.reduce(0) { $0 + items[$1].c.y * items[$1].w } / max(w, 1)
             return Zone(id: 0, name: "", pieces: g.map { items[$0].piece }, laneCm: w, center: Point2(cx, cy))
         }
-        // 编号：按 10 m 一行从上到下、行内从左到右
+        // Numbering: rows of 10 m from top to bottom, left to right within a row
         zs.sort { (Int($0.center.y / 1000), $0.center.x) < (Int($1.center.y / 1000), $1.center.x) }
-        for i in zs.indices { zs[i].id = i + 1; zs[i].name = "区域 \(i + 1)" }
+        for i in zs.indices { zs[i].id = i + 1; zs[i].name = L("zones.name", "Zone {0}", i + 1) }
         zones = zs
     }
 
     public func zone(_ id: Int?) -> Zone? { zones.first { $0.id == id } }
 
-    /// 这个区域的走线（按小段裁好的）
+    /// This zone's walking lanes (cut by pieces)
     public func lanes(_ z: Zone) -> [SurveyPlanner.Lane] {
         var out: [SurveyPlanner.Lane] = []
         let byCorridor = Dictionary(grouping: planner.lanes, by: \.corridor)
@@ -101,7 +101,7 @@ public struct SurveyZones {
         return out
     }
 
-    /// 只在这个区域里规划下一段
+    /// Plan the next stretch within this zone only
     public func planner(for z: Zone) -> SurveyPlanner { SurveyPlanner(lanes: lanes(z)) }
 
     public func status(_ paint: CoveragePaint) -> [Status] {
@@ -114,7 +114,7 @@ public struct SurveyZones {
         }
     }
 
-    /// 离区域最近的已采过的地方（区域里还没怎么采时给进区入口）；全场都没采过返回 nil
+    /// The surveyed place nearest to the zone (an entry while the zone is barely surveyed); nil if nothing has been surveyed
     public func entry(_ z: Zone, paint: CoveragePaint, stride: Int = 2) -> Point2? {
         var best: (Point2, Double)?
         for j in Swift.stride(from: 0, to: paint.rows, by: stride) {
@@ -129,7 +129,7 @@ public struct SurveyZones {
         return best?.0
     }
 
-    /// 下一个该采的区域
+    /// The next zone to survey
     public func next(_ paint: CoveragePaint, from pos: Point2? = nil) -> Int? {
         let st = status(paint)
         let todo = st.filter { !$0.done }

@@ -1,51 +1,51 @@
 import Foundation
 
-/// 建图采集时在线「贴通道」：沿通道直走的时候，用通道方向和中心线把 ARKit 轨迹的朝向和横向偏差慢慢拉回来。
+/// Online "aisle snapping" during map surveys: while walking straight along an aisle, slowly pull the ARKit track's heading and lateral offset back using the aisle direction and centre line.
 ///
-/// 离线建图（SurveyMapBuilder）也会贴通道，但那是走完才做。在线做的好处：
-/// - 采集进度标在对的通道上，不会因为 ARKit 朝向漂了几度就标到隔壁；
-/// - 不用每 30 m 长按修正一次，只需要起点和朝向；
-/// - AR 叠加、3D 里看到的位置一直贴着通道。
+/// Offline map building (SurveyMapBuilder) also snaps to aisles, but only after the walk. Doing it online means:
+/// - survey progress is marked on the right aisle, not the neighbouring one because ARKit heading drifted a few degrees;
+/// - no long-press correction every 30 m, only a start point and heading;
+/// - the position seen in the AR overlay and 3D view stays on the aisle.
 ///
-/// 只在「最近几米明显是直线、方向和附近某条通道差不多」时才修正，路口拐弯、横穿时不动。
-/// 修正量按增益打折，一次只改一点，不会跳。沿通道方向的误差看不出来，不修。
+/// Corrects only when "the last few metres are clearly straight and roughly along a nearby aisle"; nothing changes when turning at crossings or crossing over.
+/// Corrections are scaled down by a gain, a little at a time, so nothing jumps. Error along the aisle is unobservable and not corrected.
 public final class CorridorLock {
     public struct Correction {
-        /// 绕当前位置旋转的角度（弧度，和 atan2(y, x) 同一个方向）
+        /// Rotation about the current position (radians, same direction as atan2(y, x))
         public var dPhi: Double
-        /// 旋转之后再平移（cm，地图坐标）
+        /// Translation after rotation (cm, map coordinates)
         public var shift: Point2
         public var corridor: String
     }
 
     public let crosses: [CrossSegment]
-    /// 用最近多少路程（cm）的轨迹估方向
+    /// Track distance (cm) used to estimate the direction
     public var windowCm = 800.0
-    /// 至少走了这么远才开始估
+    /// Start estimating only after walking at least this far
     public var minWindowCm = 500.0
-    /// 两次修正之间至少走多远（cm）
+    /// Minimum distance (cm) walked between corrections
     public var everyCm = 100.0
-    /// 轨迹方向和通道方向最多差多少才认为在沿这条通道走（弧度，约 12°）
+    /// Maximum difference between track and aisle direction to count as walking along that aisle (radians, about 12°)
     public var maxAngle = 0.21
-    /// 直线度：点到拟合直线的均方根超过这个（cm）就不算直走
+    /// Straightness: RMS distance of points from the fitted line above this (cm) is not walking straight
     public var maxStraightRmsCm = 30.0
-    /// 窗口中心离通道中心线超过 半宽 + 这个（cm）就不认这条通道
+    /// Aisles whose centre line is more than half width + this (cm) from the window centre are not considered
     public var maxOutsideCm = 80.0
-    /// 横向：人不一定走正中，所以只在轨迹跑出通道（离中心线超过 半宽 − 这个，cm）时才往回拉。
-    /// 拉中心线会带来偏差（回放实测：拉中心线中位误差 29 cm，只拉出界的 23 cm）
+    /// Lateral: people do not always walk down the middle, so only pull back when the track leaves the aisle (more than half width − this from the centre line, cm).
+    /// Pulling to the centre line adds bias (measured in replay: pulling to the centre line gives 29 cm median error, pulling only when outside 23 cm)
     public var lateralMarginCm = 30.0
     public var angleGain = 0.5
-    /// 一次最多转这么多（弧度，约 1.5°）：绕开推车、侧身让人这种真的横移，不会被当成朝向错了把整条轨迹转歪。
-    /// 真的朝向误差是持续的，每米 1.5° 也很快就修回来。
+    /// At most this much rotation per correction (radians, about 1.5°): real sideways moves such as stepping around a trolley or making way are not mistaken for a heading error that tilts the whole track.
+    /// Real heading error is persistent, and 1.5° per metre fixes it quickly too.
     public var maxStepAngle = 0.026
-    /// 已经在沿着走的通道：离中心线 半宽 + 这个（cm）以内都继续认它，不跳到旁边平行的短通道上
+    /// The aisle already being followed: keep it within half width + this (cm) of its centre line instead of jumping to a short parallel aisle next to it
     public var stickyOutsideCm = 250.0
     public var lateralGain = 0.3
 
     private var pts: [(p: Point2, s: Double)] = []
     private var path = 0.0
     private var lastFixPath = -Double.infinity
-    /// 正在沿着走的通道（拐弯、修正之后清掉）
+    /// The aisle currently being followed (cleared after turns and corrections)
     private var current: String?
 
     public private(set) var corrections = 0
@@ -55,14 +55,14 @@ public final class CorridorLock {
         self.crosses = crosses.filter { $0.a.distance(to: $0.b) > 100 }
     }
 
-    /// 修正（长按）之后、跟踪丢了之后调用：旧轨迹不再可信。
+    /// Call after a correction (long press) or after tracking is lost: the old track is no longer trustworthy.
     public func reset() {
         pts.removeAll()
         lastFixPath = -Double.infinity
         current = nil
     }
 
-    /// 喂当前位置（已经包含之前的修正）。需要修正时返回修正量，调用方把它应用到对齐参数上。
+    /// Feeds the current position (already including earlier corrections). Returns a correction when needed; the caller applies it to the alignment.
     public func update(_ p: Point2) -> Correction? {
         if let last = pts.last {
             let d = p.distance(to: last.p)
@@ -74,7 +74,7 @@ public final class CorridorLock {
         guard let first = pts.first, path - first.s >= minWindowCm, path - lastFixPath >= everyCm,
               pts.count >= 8 else { return nil }
 
-        // 主方向（PCA）和直线度
+        // Principal direction (PCA) and straightness
         let n = Double(pts.count)
         let c = pts.reduce(Point2.zero) { $0 + $1.p } * (1 / n)
         var sxx = 0.0, syy = 0.0, sxy = 0.0
@@ -82,9 +82,9 @@ public final class CorridorLock {
         let theta = 0.5 * atan2(2 * sxy, sxx - syy)
         let u = Point2(cos(theta), sin(theta))
         let rms = (pts.reduce(0.0) { let d = $1.p - c; let e = d.x * u.y - d.y * u.x; return $0 + e * e } / n).squareRoot()
-        guard rms <= maxStraightRmsCm else { current = nil; return nil }   // 在拐弯
+        guard rms <= maxStraightRmsCm else { current = nil; return nil }   // turning
 
-        // 找方向接近、离得够近的通道
+        // Find aisles with a similar direction that are close enough
         var best: (cross: CrossSegment, dA: Double, dist: Double)?
         for x in crosses {
             let d = x.b - x.a
@@ -95,17 +95,17 @@ public final class CorridorLock {
             let dist = c.distance(to: foot)
             let sticky = x.code == current
             guard dist <= max(x.lineWidth, 0) / 2 + (sticky ? stickyOutsideCm : maxOutsideCm) else { continue }
-            var dA = atan2(d.y, d.x) - theta                 // 把轨迹方向转到通道方向
-            while dA > Double.pi / 2 { dA -= Double.pi }      // 方向不分正反
+            var dA = atan2(d.y, d.x) - theta                 // rotate the track direction onto the aisle direction
+            while dA > Double.pi / 2 { dA -= Double.pi }      // direction sign does not matter
             while dA < -Double.pi / 2 { dA += Double.pi }
             guard abs(dA) <= maxAngle else { continue }
-            if sticky { best = (x, dA, -1); break }          // 还在原来的通道上：就认它
+            if sticky { best = (x, dA, -1); break }          // still on the same aisle: keep it
             if best == nil || dist < best!.dist { best = (x, dA, dist) }
         }
         guard let b = best else { return nil }
         current = b.cross.code
 
-        // 先绕当前位置转，再看窗口中心离中心线多远
+        // Rotate about the current position first, then see how far the window centre is from the centre line
         let rot = min(max(angleGain * b.dA, -maxStepAngle), maxStepAngle)
         let co = cos(rot), si = sin(rot)
         func turn(_ q: Point2) -> Point2 { let r = q - p; return Point2(p.x + r.x * co - r.y * si, p.y + r.x * si + r.y * co) }

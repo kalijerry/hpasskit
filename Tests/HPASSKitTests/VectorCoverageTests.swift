@@ -3,10 +3,10 @@ import XCTest
 @testable import HPASSKit
 
 final class VectorCoverageTests: XCTestCase {
-    /// 10 m × 2 m 的通道，涂色 25 cm 一格
+    /// 10 m × 2 m corridor, paint cells 25 cm
     private let crosses = [CrossSegment(code: "C", a: Point2(0, 100), b: Point2(1000, 100), lineWidth: 200)]
 
-    /// 三轴磁图：x < 200 cm 的部分有值
+    /// 3-axis map: values where x < 200 cm
     private func field() -> MagneticVectorField {
         let cols = Int(ceil(1000 / MagneticVectorField.cellCm)), rows = Int(ceil(200 / MagneticVectorField.cellCm))
         var sup = [Bool](repeating: false, count: (rows - 1) * (cols - 1))
@@ -27,7 +27,7 @@ final class VectorCoverageTests: XCTestCase {
 
     func testClassify() {
         let p = CoveragePaint(crosses: crosses, widthCm: 1000, heightCm: 200)
-        // 云端：x 400…600 走过一趟；本机这次从 x 1000 往回走到 500
+        // Cloud: one pass over x 400…600; this phone now walks back from x 1000 to 500
         for x in stride(from: 400.0, through: 600, by: 15) { p.paint(at: Point2(x, 100)) }
         let cloud = p.counts
         for x in stride(from: 600.0, through: 1000, by: 15) { p.paint(at: Point2(x, 100)) }
@@ -36,10 +36,10 @@ final class VectorCoverageTests: XCTestCase {
         func at(_ x: Double) -> VectorCoverage.State {
             s[Int(100 / p.cellCm) * p.cols + Int(x / p.cellCm)]
         }
-        XCTAssertEqual(at(100), .covered)       // 三轴有值（不管涂没涂）
-        XCTAssertEqual(at(450), .once)          // 云端确认一趟，三轴没有
-        XCTAssertEqual(at(550), .pending)       // 云端一趟 + 本机又一趟
-        XCTAssertEqual(at(900), .once)          // 本机这次才走（一去一回离得太近，算一趟）
+        XCTAssertEqual(at(100), .covered)       // 3-axis has values (painted or not)
+        XCTAssertEqual(at(450), .once)          // cloud confirmed one pass, no 3-axis
+        XCTAssertEqual(at(550), .pending)       // one cloud pass + another pass on this phone
+        XCTAssertEqual(at(900), .once)          // walked only now (there and back too close together counts as one pass)
         XCTAssertEqual(at(300), .gap)
 
         let sum = VectorCoverage.summary(s, cellCm: p.cellCm)

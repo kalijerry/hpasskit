@@ -1,16 +1,16 @@
 import Foundation
 
-// MARK: - 定位质量（NAV-004）
+// MARK: - Fix quality (NAV-004)
 
-/// 一次定位结果的质量。导航按它决定怎么用这个位置（见 `NavigationSession.onFix`）：
+/// Quality of one positioning result. Navigation decides how to use the position from it (see `NavigationSession.onFix`):
 ///
-/// | 质量 | 导航行为 |
+/// | Quality | Navigation behaviour |
 /// |---|---|
-/// | searching | 还没定到：不出转向、不重新规划、不判到达 |
-/// | coarse    | 只知道大概（只认房间 / 不确定度很大）：只报大致方向和剩余距离，不出转向、不重新规划、不判到达 |
-/// | reliable  | 正常逐段导航 |
-/// | degraded  | 刚跳点 / 不确定度偏大：沿用当前路线、照常出转向，但不因为「脱线」重新规划，不判到达 |
-/// | lost      | 定到过又丢了：暂停（同 searching），等重新定位 |
+/// | searching | not located yet: no turns, no replanning, no arrival |
+/// | coarse    | only roughly known (room only / very large uncertainty): rough direction and remaining distance only; no turns, no replanning, no arrival |
+/// | reliable  | normal turn-by-turn navigation |
+/// | degraded  | just jumped / uncertainty high: keep the current route and give turns as usual, but no replanning for "off route" and no arrival |
+/// | lost      | was located, then lost: paused (like searching) until relocated |
 public enum FixQuality: String, CaseIterable {
     case searching
     case coarse
@@ -18,32 +18,32 @@ public enum FixQuality: String, CaseIterable {
     case degraded
     case lost
 
-    /// 能不能出逐段转向
+    /// Whether turn-by-turn instructions may be given
     public var allowsTurnInstructions: Bool { self == .reliable || self == .degraded }
-    /// 能不能因为脱线重新规划
+    /// Whether going off route may trigger replanning
     public var allowsReplan: Bool { self == .reliable }
-    /// 导航暂停（不出任何指令，只提示正在定位）
+    /// Navigation paused (no instructions, only a "locating" notice)
     public var pausesNavigation: Bool { self == .searching || self == .lost }
 }
 
-/// 位置的来源
+/// Source of the position
 public enum PositionSource: String {
-    case magnetic       // 地磁粒子滤波
-    case pdr            // 纯计步推算（没有磁场图）
-    case visual         // 视觉重定位
-    case fingerprint    // 蓝牙 / Wi-Fi 指纹
-    case manual         // 用户手动点的
+    case magnetic       // magnetic particle filter
+    case pdr            // pure step dead reckoning (no field map)
+    case visual         // visual relocalization
+    case fingerprint    // Bluetooth / Wi-Fi fingerprints
+    case manual         // tapped by the user
     case unknown
 }
 
-/// 定位模块交给导航的统一结果：位置 + 航向 + 不确定度 + 质量。
+/// Unified result handed from positioning to navigation: position + heading + uncertainty + quality.
 public struct LocalizationFix {
     public var position: Point2
     public var timestampMs: Int64
-    /// 地图系航向（`FusionTypes` 约定：0 = +y，dx = L·sinθ、dy = L·cosθ）。航向不可信时为 nil
+    /// Map-frame heading (`FusionTypes` convention: 0 = +y, dx = L·sinθ, dy = L·cosθ). nil when the heading is not trustworthy
     public var headingRad: Double?
     public var headingUncertaintyRad: Double?
-    /// 1σ 位置不确定度（cm）
+    /// 1σ position uncertainty (cm)
     public var uncertaintyCm: Double
     /// 0...1
     public var confidence: Double
@@ -68,14 +68,14 @@ public struct LocalizationFix {
     }
 }
 
-/// 由定位器的输出判定 `FixQuality`。有状态：要知道之前是否定到过（区分 searching / lost）和上一个位置（跳点）。
+/// Decides `FixQuality` from the localizer's output. Stateful: needs to know whether it was located before (searching vs lost) and the previous position (jumps).
 public struct FixQualityClassifier {
     public struct Config {
-        /// 不确定度不超过它才算 reliable（cm）
+        /// reliable only with uncertainty at most this (cm)
         public var reliableMaxUncertaintyCm: Double = 500
-        /// 不确定度超过它只算 coarse（cm）
+        /// Uncertainty above this is only coarse (cm)
         public var coarseMinUncertaintyCm: Double = 1000
-        /// 两次定位间隔不超过 `jumpWindowMs` 却跳了这么远：这一次算 degraded（cm）
+        /// A jump this far within `jumpWindowMs` between fixes makes this fix degraded (cm)
         public var jumpCm: Double = 400
         public var jumpWindowMs: Int64 = 2000
         public init() {}
@@ -92,8 +92,8 @@ public struct FixQualityClassifier {
         last = nil
     }
 
-    /// - converged: 定位器认为已经定到（冷启动收敛 / 已知起点跟踪）。false 时不出位置级的导航。
-    /// - roomOnly: 只认得出房间、点位不可信
+    /// - converged: the localizer considers itself located (cold-start convergence / tracking from a known start). With false, no position-level navigation is given.
+    /// - roomOnly: only the room is recognized; the point position is not trustworthy
     public mutating func classify(position p: Point2, timestampMs t: Int64, uncertaintyCm u: Double,
                                   converged: Bool, roomOnly: Bool = false) -> FixQuality {
         defer { last = (p, t) }
@@ -110,13 +110,13 @@ public struct FixQualityClassifier {
 }
 
 extension LocalizationFix {
-    /// 地磁定位器的估计 → 导航用的定位结果。`pdrHeadingRad` 是融合（计步）航向；粒子的后验航向偏差
-    /// 可信时用修正后的航向（见 `MagneticEstimate.correctedHeading`），否则 headingRad = nil。
+    /// Magnetic localizer estimate → positioning result for navigation. `pdrHeadingRad` is the fused (step) heading; when the particles' posterior heading offset
+    /// is trustworthy the corrected heading is used (see `MagneticEstimate.correctedHeading`), otherwise headingRad = nil.
     public static func from(_ e: MagneticEstimate, timestampMs: Int64, pdrHeadingRad: Double?,
                             classifier: inout FixQualityClassifier, source: PositionSource = .magnetic) -> LocalizationFix {
         let classified = classifier.classify(position: e.position, timestampMs: timestampMs, uncertaintyCm: e.uncertaintyCm,
                                     converged: e.converged, roomOnly: e.roomOnly)
-        // 续航仍可沿当前路线走，但不能凭没有地磁锚点的推算点判到达或触发重新规划。
+        // Coasting may still follow the current route, but a dead-reckoned point without a magnetic anchor must not decide arrival or trigger replanning.
         let q: FixQuality = e.inertialCoasting && classified == .reliable ? .degraded : classified
         let h = pdrHeadingRad.flatMap { e.correctedHeading(pdrHeadingRad: $0) }
         return LocalizationFix(position: e.position, timestampMs: timestampMs, headingRad: h,
@@ -126,17 +126,17 @@ extension LocalizationFix {
     }
 }
 
-// MARK: - 到达判定（NAV-002）
+// MARK: - Arrival (NAV-002)
 
-/// 到达判定。原来只看「投影到路线上的剩余里程 ≤ 120 cm」一次：人在货架另一侧 / 隔壁房间，投影照样落在终点附近；
-/// 定位跳一下、不确定度 5 m 时也会宣布到达，导航随即停掉。
+/// Arrival decision. It used to check only "remaining distance projected on the route ≤ 120 cm" once: on the other side of a shelf / in the next room the projection still lands near the end;
+/// a position jump or 5 m of uncertainty also announced arrival, and navigation stopped.
 ///
-/// 现在要**同时**满足，并且连续 `requiredConsecutive` 次、持续 `minDwellMs` 以上：
-/// 1. 路线上还有目标点（不可达目标 / 退化的单点路线没有目标，永远不到达）；
-/// 2. 定位质量 reliable，不确定度 ≤ `maxUncertaintyCm`；
-/// 3. 到目标点的**直线距离** ≤ `arriveCm`，横向偏离路线 ≤ `maxLateralCm`，沿路线剩余 ≤ `maxRemainingCm`；
-/// 4. 到目标点的直线不穿货架、不穿墙（`lineClear`，通常是 `RoutePlanner.isLineClear`）——货架背面不算到；
-/// 5. 和上一次比没有瞬间跳点（> `maxJumpCm` 清零重数）。
+/// Now all of these must hold **together**, `requiredConsecutive` times in a row, for at least `minDwellMs`:
+/// 1. the route still has a target point (unreachable targets / a degenerate one-point route have none and never arrive);
+/// 2. fix quality reliable, uncertainty ≤ `maxUncertaintyCm`;
+/// 3. **straight-line distance** to the target ≤ `arriveCm`, lateral offset from the route ≤ `maxLateralCm`, remaining along the route ≤ `maxRemainingCm`;
+/// 4. the straight line to the target does not cross shelves or walls (`lineClear`, usually `RoutePlanner.isLineClear`): the back of the shelf does not count;
+/// 5. no sudden jump since the previous fix (> `maxJumpCm` resets the count).
 public struct ArrivalPolicy {
     public struct Config {
         public var arriveCm: Double = NavInstruction.arriveCm
@@ -149,7 +149,7 @@ public struct ArrivalPolicy {
         public init() {}
     }
 
-    /// 为什么还没算到达（诊断 / 测试用）
+    /// Why arrival has not been reached yet (for diagnostics / tests)
     public enum Reason: Equatable {
         case arrived
         case noTarget
@@ -163,7 +163,7 @@ public struct ArrivalPolicy {
     }
 
     public var config: Config
-    /// a → b 直线是否通畅（不穿货架 / 墙）；nil = 不查
+    /// Whether the straight line a → b is clear (no shelves / walls); nil = not checked
     public var lineClear: ((Point2, Point2) -> Bool)?
     private var streak = 0
     private var streakStartMs: Int64 = 0
@@ -180,7 +180,7 @@ public struct ArrivalPolicy {
         last = nil
     }
 
-    /// 送一次定位 + 当前播报，返回判定。`.arrived` 才算到。
+    /// Feeds one fix + current guidance and returns the decision. Only `.arrived` counts as arrived.
     public mutating func evaluate(fix: LocalizationFix, hint: NavHint) -> Reason {
         let r = check(fix: fix, hint: hint)
         last = fix.position

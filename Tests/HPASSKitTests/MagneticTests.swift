@@ -3,7 +3,7 @@ import XCTest
 
 final class MagneticTests: XCTestCase {
 
-    // 合成的磁场：几个正弦分量叠加，3 个特征各有不同的空间结构。
+    // Synthetic field: a sum of a few sinusoids; the 3 features each have a different spatial structure.
     private func field(_ p: Point2) -> MagneticFeature {
         let x = p.x / 100, y = p.y / 100
         let bz = -43 + 6 * sin(0.9 * x + 0.4 * y) + 4 * sin(0.5 * x - 1.1 * y + 1)
@@ -39,10 +39,10 @@ final class MagneticTests: XCTestCase {
     }
 
     func testFeaturesIgnorePhoneOrientation() {
-        // 同一个世界系磁场，手机朝向不同：特征必须一致
+        // The same world-frame field with different phone orientations: features must match
         let world = (20.0, 5.0, -43.0)
         func sample(tilt: Double, yaw: Double, t: Int64) -> IMUSample {
-            // 先绕 x 倾斜，再绕 z 转航向
+            // Tilt about x first, then rotate heading about z
             func rot(_ v: (Double, Double, Double)) -> (Double, Double, Double) {
                 let (x, y, z) = v
                 let y1 = y * cos(tilt) - z * sin(tilt), z1 = y * sin(tilt) + z * cos(tilt)
@@ -68,11 +68,11 @@ final class MagneticTests: XCTestCase {
 
     func testBuilderFillsGapsAndSamplesBilinear() {
         let map = calibrate().build()
-        XCTAssertGreaterThan(map.coveredCells, map.totalCells * 2 / 3)   // 补齐后大部分区域有数据
-        let on = Point2(500, 100)                              // 在走过的线上
+        XCTAssertGreaterThan(map.coveredCells, map.totalCells * 2 / 3)   // most of the area has data after filling
+        let on = Point2(500, 100)                              // on the walked line
         let s = map.sample(at: on)!
         XCTAssertEqual(s.mean.vertical, field(on).vertical, accuracy: 1.5)
-        XCTAssertNil(map.sample(at: Point2(-10, 50)))          // 地图外
+        XCTAssertNil(map.sample(at: Point2(-10, 50)))          // outside the map
     }
 
     func testJSONRoundTrip() throws {
@@ -84,7 +84,7 @@ final class MagneticTests: XCTestCase {
         let back = try XCTUnwrap(try StoreDataLoader.loadMagneticField(data))
         XCTAssertEqual(back.cols, map.cols)
         XCTAssertEqual(back.coveredCells, map.coveredCells)
-        XCTAssertNil(back.trackingTemperature)              // 没标定的图不写这一项，读回来也没有
+        XCTAssertNil(back.trackingTemperature)              // uncalibrated maps do not write it, and it is absent after reading back
         var cal = map
         cal.trackingTemperature = 3.456
         let d2 = try JSONSerialization.data(withJSONObject: ["width": 1000, "height": 1000, "mapElementList": [Any](), "magField": cal.jsonObject()])
@@ -102,7 +102,7 @@ final class MagneticTests: XCTestCase {
         XCTAssertEqual(restored.validCells(), b.validCells())
     }
 
-    /// 沿校准过的路线走，惯导带 4% 步长误差和 6° 航向偏差，滤波应该把位置拉回真值附近。
+    /// Walking a calibrated route with 4% step-length error and 6° heading bias, the filter should pull the position back near the truth.
     func testLocalizerTracksWithBiasedPDR() {
         let map = calibrate().build()
         let loc = MagneticLocalizer(field: map, seed: 7)
@@ -127,11 +127,11 @@ final class MagneticTests: XCTestCase {
     func testLocalizerWithoutObservationStaysUncertain() {
         let map = calibrate().build()
         let loc = MagneticLocalizer(field: map, seed: 3)
-        let est = loc.estimate()                               // 均匀撒点、没有任何观测
+        let est = loc.estimate()                               // uniform spread, no observation at all
         XCTAssertLessThan(est.confidence, 0.3)
     }
 
-    /// 手动设航向后，不论是否开启罗盘修正，静止时航向都应保持在手动值（罗盘指向别处）。
+    /// After a manual heading, the heading should stay at the manual value while stationary, with or without compass correction (compass points elsewhere).
     func testManualHeadingIsKept() {
         for useMag in [false, true] {
             var cfg = FusionConfig()
@@ -149,7 +149,7 @@ final class MagneticTests: XCTestCase {
                 }
                 return last
             }
-            _ = feed(200)                       // 罗盘自动初始化
+            _ = feed(200)                       // compass auto-initialises
             f.setHeading(1.0)
             let out = feed(1500)                // 30 s
             XCTAssertNotNil(out)

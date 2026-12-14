@@ -2,13 +2,13 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// 扫描段注册表、原点平移、几何对齐、会话读取的原点偏移换算。
+/// Scan segment registry, origin shift, geometric alignment, origin-offset conversion when loading sessions.
 final class ScanRegistryTests: XCTestCase {
     typealias O = SyntheticOffice
 
     func testRoundTripAndOperations() throws {
         let leftJ = try O.build(O.left, O.frameA, frameId: "F1")
-        var r = try ScanRegistry.newMap(mapId: "m", frameId: "F1", scanId: "s1", scanJSON: leftJ, createdMs: 1000, name: "办公室")
+        var r = try ScanRegistry.newMap(mapId: "m", frameId: "F1", scanId: "s1", scanJSON: leftJ, createdMs: 1000, name: "Office")
         XCTAssertEqual(r.scans.count, 1)
         XCTAssertEqual(r.scans[0].alignment, .base)
         XCTAssertTrue(r.scans[0].transform.isClose(to: .identity, tolCm: 1e-9))
@@ -18,12 +18,12 @@ final class ScanRegistryTests: XCTestCase {
                            quality: .init(overlapCm: 620, residualCm: 4.1)), nowMs: 2000)
         XCTAssertEqual(r.geometryVersion, 2000)
         let v = r.geometryVersion
-        r = r.settingEnabled("s2", false, nowMs: 10)          // 时钟回拨也要单调
+        r = r.settingEnabled("s2", false, nowMs: 10)          // must stay monotonic even if the clock goes back
         XCTAssertEqual(r.geometryVersion, v + 1)
         XCTAssertEqual(r.summary.count, 2)
         XCTAssertEqual(r.summary[1]["enabled"] as? Bool, false)
-        r = r.relabel(unit: "office", category: "room", name: " 会议室 A ", nowMs: 3000)
-        XCTAssertEqual(r.unitLabels["office"], .init(category: "room", name: "会议室 A"))
+        r = r.relabel(unit: "office", category: "room", name: " Meeting room A ", nowMs: 3000)
+        XCTAssertEqual(r.unitLabels["office"], .init(category: "room", name: "Meeting room A"))
         let back = try XCTUnwrap(ScanRegistry.decode(try r.encoded()))
         XCTAssertEqual(back, r)
         r = r.removing("s2", nowMs: 4000)
@@ -46,7 +46,7 @@ final class ScanRegistryTests: XCTestCase {
         XCTAssertEqual(r.scans[0].unitIds["office"], "office")
         XCTAssertEqual(r.frameAlign?.transform, try O.align(old))
         XCTAssertEqual(r.geometryVersion, 99)
-        // 旁注有 frameId 就沿用
+        // Reuse the sidecar's frameId if it has one
         let side = WorldMapSidecar(createdMs: 1, source: "scan", mapId: "room_1", arAlign: try O.align(old), frameId: "SIDE")
         XCTAssertEqual(try ScanRegistry.legacy(mapId: "room_1", mapJSON: old, sidecar: side, newFrameId: "NEW", nowMs: 1).frameId, "SIDE")
     }
@@ -56,7 +56,7 @@ final class MapFrameShiftTests: XCTestCase {
     typealias O = SyntheticOffice
 
     func mapWithGeo() throws -> Data {
-        try RoomMapBuilder.build(VenueAuthoringTests.input(VenueAuthoringTests.frame0, ordinal: 0, names: ["office": "会议室 A", "lift": "1 号电梯"]), name: "1F").json
+        try RoomMapBuilder.build(VenueAuthoringTests.input(VenueAuthoringTests.frame0, ordinal: 0, names: ["office": "Meeting room A", "lift": "Lift 1"]), name: "1F").json
     }
 
     func testShiftAndBack() throws {
@@ -72,12 +72,12 @@ final class MapFrameShiftTests: XCTestCase {
         XCTAssertEqual(b["originOffsetCm"] as? [Double], [0, 0])
         XCTAssertEqual(m["originOffsetCm"] as? [Double], [50, 100])
         XCTAssertEqual(MapGeometry.num(m["width"])!, MapGeometry.num(a["width"])! + 50, accuracy: 0.01)
-        // arAlign：同一个 AR 点恰好挪了 (50, 100)
+        // arAlign: the same AR point moved by exactly (50, 100)
         let t0 = try XCTUnwrap(MapGeometry.arAlign(a)), t1 = try XCTUnwrap(MapGeometry.arAlign(m))
         let p = Point2(321, -77)
         XCTAssertEqual(t1.toMap(p).distance(to: t0.toMap(p) + s), 0, accuracy: 1e-9)
         XCTAssertTrue(try XCTUnwrap(MapGeometry.arAlign(b)).isClose(to: t0, tolCm: 1e-6))
-        // geoRef：同一个物理点经纬度不变
+        // geoRef: the same physical point keeps its latitude / longitude
         let g0 = try XCTUnwrap(GeoRef(dict: a["geoRef"] as? [String: Any])), g1 = try XCTUnwrap(GeoRef(dict: m["geoRef"] as? [String: Any]))
         for q in [Point2(100, 100), Point2(1500, 600)] {
             XCTAssertEqual((g0.toLonLat(q).lon - g1.toLonLat(q + s).lon) * g0.mPerDegLon * 100, 0, accuracy: 1)
@@ -85,7 +85,7 @@ final class MapFrameShiftTests: XCTestCase {
         }
         let ga = try XCTUnwrap(m["geoAnchor"] as? [String: Any]), gb = try XCTUnwrap(a["geoAnchor"] as? [String: Any])
         XCTAssertEqual(MapGeometry.num(ga["x"])!, MapGeometry.num(gb["x"])! + 50, accuracy: 0.01)
-        // 平移后的地图能正常读，可走面积不变
+        // The shifted map loads normally with the same walkable area
         let w0 = SessionEvaluator.walkable(try StoreDataLoader.loadMap(j))!.walkableAreaM2
         let w1 = SessionEvaluator.walkable(try StoreDataLoader.loadMap(shifted))!.walkableAreaM2
         XCTAssertEqual(w0, w1, accuracy: 0.5)
@@ -118,7 +118,7 @@ final class RigidAlign2DTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(r.overlapCm, 300)
         XCTAssertLessThan(r.residualCm, 3)
         XCTAssertGreaterThanOrEqual(r.doorsMatched, 1)
-        // 反过来也行
+        // The reverse works too
         let r2 = try XCTUnwrap(RigidAlign2D.auto(target: try .init(mapJSON: rightJ), source: try .init(mapJSON: leftJ)))
         assertClose(r2.transform, truth.inverse, tolCm: 5, degTol: 0.5)
     }
@@ -126,7 +126,7 @@ final class RigidAlign2DTests: XCTestCase {
     func testNoOverlapReturnsNil() throws {
         let leftJ = try O.build(O.left, O.frameA)
         var store = O.Spec()
-        // 5 × 2.5 m 的库房：放进走廊（3 m 深）或办公区（4 m 深）都会有墙落在房间中间
+        // A 5 × 2.5 m storeroom: placed in the hall (3 m deep) or the office (4 m deep), walls would fall inside rooms
         store.walls = [(O.P(30, 0), O.P(35, 0)), (O.P(35, 0), O.P(35, 2.5)), (O.P(35, 2.5), O.P(30, 2.5)), (O.P(30, 2.5), O.P(30, 0))]
         store.doors = [(O.P(32, 2.5), O.P(33, 2.5))]
         store.rooms = [("R1", "room", (30, 0, 35, 2.5))]
@@ -153,7 +153,7 @@ final class RigidAlign2DTests: XCTestCase {
         for p in [sa, sb, Point2(500, 250)] { XCTAssertLessThanOrEqual(t.toMap(p).distance(to: truth.toMap(p)), 15) }
         XCTAssertTrue((0.97...1.03).contains(scale))
         XCTAssertNil(RigidAlign2D.twoPoints(targetA: .zero, targetB: Point2(100, 0), sourceA: .zero, sourceB: Point2(1, 0)))
-        // 吸附：差 2° → 0°；88.5° → 90°；10° 不动
+        // Snapping: 2° off → 0°; 88.5° → 90°; 10° stays
         let p = Point2(300, 200)
         let s0 = RigidAlign2D.snapToAxes(MapARTransform(pRef: .zero, aRef: .zero, phi: 2 * Double.pi / 180), pivot: p)
         XCTAssertEqual(s0.phi, 0, accuracy: 1e-12)
@@ -163,7 +163,7 @@ final class RigidAlign2DTests: XCTestCase {
     }
 
     func testRefineRecoversSmallError() throws {
-        // 手动两点点歪了一点（1.5°、20 cm）→ 吸附 + ICP 回到真值
+        // Two manual points slightly off (1.5°, 20 cm) → snapping + ICP back to the truth
         let leftJ = try O.build(O.left, O.frameA), rightJ = try O.build(O.right, O.frameB)
         let truth = try O.truth(from: rightJ, O.frameB, to: leftJ, O.frameA)
         let rough = MapARTransform(pRef: truth.pRef + Point2(14, -14), aRef: truth.aRef, phi: truth.phi + 1.5 * Double.pi / 180)
@@ -185,22 +185,22 @@ final class SessionOffsetTests: XCTestCase {
         defer { try? FileManager.default.removeItem(at: dir) }
         try SyntheticRoom.writeSession(dir, waypoints: [Point2(200, 200), Point2(600, 200)])
         let base = try SurveySessionLoader.load(dir)
-        // 没有 meta：会话偏移当 [0, 0]
+        // No meta: session offset taken as [0, 0]
         let moved = try SurveySessionLoader.load(dir, mapOriginOffsetCm: Point2(50, 100))
         XCTAssertEqual(moved.anchors.count, base.anchors.count)
         for (a, b) in zip(base.anchors, moved.anchors) {
             XCTAssertEqual(b.map, a.map + Point2(50, 100))
             XCTAssertEqual(b.ar, a.ar)
         }
-        // 会话录制时地图已经是 [50, 100]：和地图一样，不动
+        // The map was already at [50, 100] when the session was recorded: same as the map, unchanged
         try Data(#"{"survey":true,"map_origin_offset_cm":[50,100]}"#.utf8).write(to: dir.appendingPathComponent("meta.json"))
         XCTAssertEqual(SurveySessionLoader.originOffset(dir), Point2(50, 100))
         let same = try SurveySessionLoader.load(dir, mapOriginOffsetCm: Point2(50, 100))
         XCTAssertEqual(same.anchors.map(\.map), base.anchors.map(\.map))
-        // 地图后来又平移到 [100, 100]
+        // The map was later shifted to [100, 100]
         let later = try SurveySessionLoader.load(dir, mapOriginOffsetCm: Point2(100, 100))
         XCTAssertEqual(later.anchors.map(\.map), base.anchors.map { $0.map + Point2(50, 0) })
-        // 实时记录的轨迹
+        // Track recorded live
         try "t_ms,x_cm,y_cm,unc_cm,conf\n1,10,20,50,0.9\n2,11,21,50,0.9\n".write(to: dir.appendingPathComponent("track.csv"), atomically: true, encoding: .utf8)
         XCTAssertEqual(LiveRunLoader.loadTrack(dir, mapOriginOffsetCm: Point2(50, 100)).map(\.p), [Point2(10, 20), Point2(11, 21)])
         XCTAssertEqual(LiveRunLoader.loadTrack(dir, mapOriginOffsetCm: Point2(100, 150)).map(\.p), [Point2(60, 70), Point2(61, 71)])

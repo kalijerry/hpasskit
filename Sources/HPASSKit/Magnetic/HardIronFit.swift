@@ -1,11 +1,11 @@
 import Foundation
 
-/// 磁力计硬铁偏置的球面拟合：手机转过足够多的朝向时，原始读数落在以偏置为球心、|B| 为半径的球面上。
+/// Sphere fit for the magnetometer hard-iron bias: when the phone turns through enough orientations, raw readings lie on a sphere centred on the bias with radius |B|.
 ///
-/// App 定位用不含磁力计的姿态参考系（`.xArbitraryZVertical`）时拿不到 iOS 校准后磁场，又没有本机偏置存档，
-/// 就用它在线估偏置。室内 |B| 随位置变，球面只是近似：调用方要检查朝向覆盖、半径和残差再用。
+/// When App positioning uses an attitude reference frame without the magnetometer (`.xArbitraryZVertical`) it gets no iOS-calibrated field, and without a saved device bias
+/// it estimates the bias online with this. Indoors |B| varies with position, so the sphere is only approximate: callers must check orientation coverage, radius and residual before using it.
 public enum HardIronFit {
-    /// 最小二乘球面拟合：|v − c|² = R²  ⇔  x² + y² + z² = 2c·v + (R² − |c|²)，对 (cx, cy, cz, k) 线性。
+    /// Least-squares sphere fit: |v − c|² = R²  ⇔  x² + y² + z² = 2c·v + (R² − |c|²), linear in (cx, cy, cz, k).
     public static func sphere(_ pts: [(Double, Double, Double)]) -> (center: (Double, Double, Double), radius: Double, rms: Double)? {
         guard pts.count >= 10 else { return nil }
         var ata = [[Double]](repeating: [Double](repeating: 0, count: 4), count: 4)
@@ -31,11 +31,11 @@ public enum HardIronFit {
         return (c, r, (se / Double(pts.count)).squareRoot())
     }
 
-    /// 4×4 线性方程组（高斯消元，部分主元）。奇异时返回 nil。
+    /// 4×4 linear system (Gaussian elimination, partial pivoting). Returns nil when singular.
     public static func solve4(_ a0: [[Double]], _ b0: [Double]) -> [Double]? {
         var a = a0, b = b0
         let n = 4
-        // 奇异判定按矩阵量级取相对阈值（磁场平方和量级 1e5～1e7）
+        // Singularity threshold relative to the matrix scale (squared field sums are around 1e5–1e7)
         let scale = max(1, a.flatMap { $0 }.map { abs($0) }.max() ?? 0)
         for col in 0..<n {
             var piv = col

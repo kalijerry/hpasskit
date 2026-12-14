@@ -1,68 +1,68 @@
 import Foundation
 
-/// 手机是怎么带着的（携带模式）。驱动分模式步长 K、航向噪声、地磁特征权重和粒子滤波的航向重撒。
+/// How the phone is carried (carry mode). Drives per-mode step length K, heading noise, magnetic feature weights and particle heading re-spread.
 ///
-/// 和 `HoldPosture`（给界面看的持握姿态）的关系：`HoldClassifier` 现在只是 `CarryModeClassifier` 的映射壳。
+/// Relation to `HoldPosture` (the hold posture shown in the UI): `HoldClassifier` is now only a mapping shell over `CarryModeClassifier`.
 public enum CarryMode: String, CaseIterable, Codable {
-    /// 窗口还没填满 / 没有数据。
+    /// Window not yet full / no data.
     case unknown
-    /// 站着不动（手机相对身体的姿态没变，上一个携带姿态仍然有效，见 `CarryModeClassifier.activeMode`）。
+    /// Standing still (phone-to-body attitude unchanged; the previous carry mode stays valid, see `CarryModeClassifier.activeMode`).
     case still
-    /// 边走边看屏幕（平端或斜着拿）：前向轴 +y 就是行走方向，夹角 δ ≈ 0。
+    /// Looking at the screen while walking (flat or tilted): forward axis +y is the walking direction, angle δ ≈ 0.
     case texting
-    /// 竖直拿着、屏幕对着自己（AR / 测绘姿势）：前向轴 −z 就是行走方向，δ ≈ 0。
+    /// Held upright, screen facing the user (AR / survey pose): forward axis −z is the walking direction, δ ≈ 0.
     case upright
-    /// 贴耳通话：前向轴 −z 指向侧面，δ ≈ ±90°（哪只耳朵未知），头部转动再带 ±30～60° 抖动。
+    /// Phone at the ear: forward axis −z points sideways, δ ≈ ±90° (which ear is unknown), plus ±30–60° jitter from head turns.
     case calling
-    /// 手握、手臂自然摆动：夹角未知，且随摆动周期性抖动。
+    /// Held in a hand with the arm swinging: angle unknown and oscillating with the swing.
     case swinging
-    /// 裤兜：夹角未知（屏幕朝腿 / 朝外、口袋开口方向），大腿摆动带周期性俯仰。
+    /// Trouser pocket: angle unknown (screen towards / away from the leg, pocket opening), periodic pitch from the thigh swing.
     case pocket
-    /// 包里：夹角未知，姿态随包晃动慢变。
+    /// In a bag: angle unknown, attitude drifts slowly as the bag sways.
     case bag
 
     public var title: String {
         switch self {
-        case .unknown: return "未知"
-        case .still: return "静止"
-        case .texting: return "看屏"
-        case .upright: return "竖持"
-        case .calling: return "通话"
-        case .swinging: return "摆臂"
-        case .pocket: return "口袋"
-        case .bag: return "包里"
+        case .unknown: return L("carry.unknown", "Unknown")
+        case .still: return L("carry.still", "Still")
+        case .texting: return L("carry.texting", "Texting")
+        case .upright: return L("carry.upright", "Upright")
+        case .calling: return L("carry.calling", "Calling")
+        case .swinging: return L("carry.swinging", "Swinging")
+        case .pocket: return L("carry.pocket", "Pocket")
+        case .bag: return L("carry.bag", "Bag")
         }
     }
 
-    /// 是「携带姿态」（still / unknown 不是：它们不改变手机相对身体的姿态）。
+    /// Is a carry posture (still / unknown are not: they do not change the phone-to-body attitude).
     public var isCarryPosture: Bool { self != .unknown && self != .still }
 
-    /// 手机-行走夹角 δ 在几何上已知（前向轴就是行走方向）：texting、upright。
+    /// The phone-to-walking angle δ is geometrically known (the forward axis is the walking direction): texting, upright.
     public var hasGeometricHeading: Bool { self == .texting || self == .upright }
 }
 
-/// 一个携带模式的运动 / 观测参数。**全部是占位值：待自采 iPhone 双机数据标定**
-/// （RIDI / NILoc 派生的数字因许可证作废，这里没有任何一个数值来自它们）。
+/// Motion / observation parameters of one carry mode. **All values are placeholders, to be calibrated on our own two-iPhone data**
+/// (numbers derived from RIDI / NILoc were dropped for licence reasons; no value here comes from them).
 public struct CarryMotionParameters {
-    /// 进入该模式时粒子航向偏差的 1σ（度）。nil = 在整圆上均匀（夹角完全未知）。
+    /// 1σ of the particle heading offset when entering this mode (degrees). nil = uniform on the circle (angle completely unknown).
     public var headingSpreadDeg: Double?
-    /// 航向偏差先验的中心（度，可以多个 = 多峰，例如通话 ±90°）。`headingSpreadDeg` 为 nil 时不用。
+    /// Centres of the heading-offset prior (degrees; several = multimodal, e.g. calling ±90°). Unused when `headingSpreadDeg` is nil.
     public var headingCentersDeg: [Double]
-    /// 粒子航向偏差每走 1 m 的随机游走（度）。
+    /// Random walk of the particle heading offset per metre walked (degrees).
     public var headingBiasWalkDegPerM: Double
-    /// 进入该模式时粒子步长比例再撒开的 1σ。
+    /// 1σ re-spread of the particle step-length scale when entering this mode.
     public var initialScaleSigma: Double
-    /// Weinberg 步长系数 K。
+    /// Weinberg step-length coefficient K.
     public var stepLengthK: Double
-    /// 单步内的航向误差 1σ（度，EKF 步进噪声）。
+    /// Per-step heading error 1σ (degrees, EKF step noise).
     public var stepHeadingSigmaDeg: Double
-    /// 地磁特征权重 (|B|, Bz, Bh)。
+    /// Magnetic feature weights (|B|, Bz, Bh).
     public var featureWeights: (Double, Double, Double)
-    /// 地磁观测噪声下限（µT）。
+    /// Floor of the magnetic observation noise (µT).
     public var observationSigmaFloorUT: Double
-    /// 航向按一个步幅周期做滑动圆平均再推步（摆臂 / 口袋的周期性抖动）。
+    /// Smooth the heading with a circular moving average over one stride before stepping (periodic jitter of swinging / pocket).
     public var strideAverageHeading: Bool
-    /// 切到该模式重撒之后走这么远（cm）不判丢（航向整圆撒开后置信度必然先掉）。
+    /// Do not declare the track lost for this distance (cm) after re-spreading on switching to this mode (confidence always drops first after a full-circle heading spread).
     public var lostSuppressCm: Double
 
     public init(headingSpreadDeg: Double?, headingCentersDeg: [Double] = [0], headingBiasWalkDegPerM: Double,
@@ -82,13 +82,13 @@ public struct CarryMotionParameters {
     }
 }
 
-/// 分模式参数表。配置里各持一份拷贝，可以整表替换或逐项改。
+/// Per-mode parameter table. Each config holds its own copy; replace the whole table or edit single entries.
 public struct CarryMotionTable {
     private var rows: [CarryMode: CarryMotionParameters]
 
     public init(rows: [CarryMode: CarryMotionParameters]) { self.rows = rows }
 
-    /// still / unknown 没有自己的行：用 `fallback`（原有行为的数值）。
+    /// still / unknown have no row of their own: they use `fallback` (the values of the original behaviour).
     public subscript(mode: CarryMode) -> CarryMotionParameters {
         get { rows[mode] ?? CarryMotionTable.fallback }
         set { rows[mode] = newValue }
@@ -96,19 +96,19 @@ public struct CarryMotionTable {
 
     public var modes: [CarryMode] { CarryMode.allCases.filter { rows[$0] != nil } }
 
-    /// 原有行为对应的一行（计步跟踪档：航向 1σ 10°、随机游走 2°/√m、K 0.45、步内航向噪声 3°、权重 (0.5,1,0.25)、4 µT）。
+    /// The row matching the original behaviour (step-tracking tier: heading 1σ 10°, random walk 2°/√m, K 0.45, per-step heading noise 3°, weights (0.5,1,0.25), 4 µT).
     public static let fallback = CarryMotionParameters(
         headingSpreadDeg: 10, headingBiasWalkDegPerM: 2, initialScaleSigma: 0.06, stepLengthK: 0.45,
         stepHeadingSigmaDeg: 3, featureWeights: (0.5, 1.0, 0.25), observationSigmaFloorUT: 4,
         strideAverageHeading: false, lostSuppressCm: 0)
 
-    /// 占位表。每个数值都**待自采 iPhone 双机数据标定**（office 协议，见 docs/office-test.md）：
-    /// - K 一律沿用现有 0.45：文献区间 0.4～0.5，分模式的差异只能由自采数据给出；
-    /// - texting / upright 的 δ 在几何上已知，航向只撒 15°（含用户把手机指偏的习惯），步长比例 σ 放到 0.10；
-    /// - calling：手机接近竖直（长轴离竖直 < 30°）时前向轴是 −z、指向侧面，δ ≈ ±90°（哪只耳朵未知）；后仰超过 30°
-    ///   时前向轴切回 +y、指向后方，δ ≈ 180°。所以先验是 ±90° / 180° 三峰各撒 30°，由粒子滤波挑；步内航向噪声 10°（头部转动）；
-    /// - pocket / bag / swinging：δ 完全未知，整圆均匀；
-    /// - 特征权重：摆臂时手的位置相对身体前后摆、Bz 对「向上」最敏感，所以基本只信 |B|；包里 Bz 受包内姿态慢变影响，也压低。
+    /// Placeholder table. Every value is **to be calibrated on our own two-iPhone data** (office protocol):
+    /// - K stays at the existing 0.45 for all modes: the literature range is 0.4–0.5; per-mode differences can only come from our own data;
+    /// - texting / upright have a geometrically known δ, so heading is spread only 15° (users point the phone slightly off), step scale σ 0.10;
+    /// - calling: with the phone near vertical (long axis < 30° from vertical) the forward axis is −z, pointing sideways, δ ≈ ±90° (ear unknown); tilted back more than 30°
+    ///   the forward axis switches to +y, pointing backwards, δ ≈ 180°. So the prior has three modes ±90° / 180°, 30° each, and the particle filter picks; per-step heading noise 10° (head turns);
+    /// - pocket / bag / swinging: δ completely unknown, uniform on the circle;
+    /// - feature weights: when swinging, the hand moves back and forth relative to the body and Bz is most sensitive to "up", so trust mostly |B|; in a bag Bz drifts with the bag's attitude, so it is lowered too.
     public static let placeholder = CarryMotionTable(rows: [
         .texting: CarryMotionParameters(
             headingSpreadDeg: 15, headingBiasWalkDegPerM: 2, initialScaleSigma: 0.10, stepLengthK: 0.45,

@@ -2,16 +2,6 @@
 
 Dawei Zhang · Technical report, first published 2026-12-14 · Reference implementation: this repository (HPASSKit, Apache-2.0)
 
-## 摘要（中文）
-
-本报告公开 HPASSKit 里三项我们认为可能是新的做法，目的是让它们成为公开的现有技术（防御性公开），任何人都可以自由使用。
-
-1. **先预测、后验证的冷启动**：序列匹配给出的候选位姿先冻结，只用锚点之后新来的、独立的读数去检验；领先必须经得起删掉任意一个观测；再在整张地图上搜同一条轨迹的远处「磁场分身」，有分身就否决。验证通过之前不报位置。
-2. **同地多姿态硬铁偏置标定（SamePlaceBiasCalibration）**：同一地点、不同手机倾角的两次读数，去偏后的总场强和竖直分量必须相等；把这个条件展开后对偏置是线性的，闭式求解，不需要已知场强，也不需要绝对航向；用空间留出块验证后才采用。
-3. **按可观测性门控的采集一致性着色**：两段采集重叠且对得上，还不够标「绿」；必须把一段平移 75 cm 后残差明显变大（≥ 0.5 µT），并且这种「能看出错位」的重叠累计 ≥ 3 m，否则标「灰」（磁场太平，无法验证）。
-
-各项都列出了我们知道的相关现有技术。我们没有做过正式的专利检索。
-
 ## Abstract
 
 HPASSKit localizes a phone indoors from a magnetic-field map, pedestrian dead reckoning (PDR)

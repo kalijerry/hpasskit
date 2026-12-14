@@ -1,7 +1,7 @@
 import Foundation
 
-/// 用已检出的步伐评估起步步态，给偏短的惯导步长一次有限补偿。
-/// 步频模型是待回放验证的先验。陀螺和重力只用于判断持机姿态是否稳定。
+/// Assesses the starting gait from detected steps and applies one bounded correction to inertial step lengths that come out short.
+/// The cadence model is a prior still to be validated by replay. Gyro and gravity are only used to judge whether the holding pose is stable.
 struct StartupStrideAdaptation {
     private static let minIntervalMs = 340.0
     private static let maxIntervalMs = 1150.0
@@ -12,7 +12,7 @@ struct StartupStrideAdaptation {
     private var baseDistanceM = 0.0
     private var confirmedGait = false
     private var finished = false
-    /// 在确认步边界退出实验插值，避免把起步阶段预推进的距离继续带入基础步长。
+    /// Leaves experimental interpolation at a confirmed step boundary, so distance pre-advanced during start-up is not carried into the base step length.
     private(set) var usesStartupInterpolation = true
 
     private var candidate: FusionStepEvent?
@@ -24,7 +24,7 @@ struct StartupStrideAdaptation {
 
     mutating func observe(tMs: Int64, gyro: FusionVec3, up: FusionVec3, dynamicAccel: Double) {
         defer { lastSampleTMs = tMs }
-        // 倾斜门限约 25°；弥补缓慢换持机姿态时瞬时角速度较小的情况。
+        // Tilt threshold about 25°; covers slow pose changes where the instantaneous angular rate is small.
         let changedPose = poseUp.map { $0.dot(up) < 0.90 } ?? false
         let gap = lastSampleTMs.map { Double(tMs) - Double($0) } ?? 0
         if poseUp == nil || changedPose { poseUp = up }
@@ -55,7 +55,7 @@ struct StartupStrideAdaptation {
         previousIntervalMs = nil
     }
 
-    /// 插值前需要两次相容的确认步，且当前样本附近仍有运动证据。
+    /// Interpolation needs two consistent confirmed steps first, and motion evidence must still be present near the current sample.
     func allowsInterpolation(tMs: Int64) -> Bool {
         guard let lastStep = candidate, let interval = previousIntervalMs, let activity = lastActivityTMs else {
             return false
@@ -69,14 +69,14 @@ struct StartupStrideAdaptation {
         let baseM = event.lengthM
         defer { if finished { usesStartupInterpolation = false } }
         guard !finished else { return baseM }
-        // 任何确认步都占用距离预算，持续无法建立步频时也会退出实验内插。
+        // Every confirmed step uses distance budget; failing to establish a cadence for long also ends the experimental interpolation.
         baseDistanceM += baseM
         if baseDistanceM >= Self.distanceLimitM {
             finished = true
             return baseM
         }
 
-        // 检测器的峰谷差是完整步伐的证据。额外门限只控制补偿和内插，保留原有计步结果。
+        // The detector's peak-to-valley swing is the evidence of a full step. The extra thresholds only gate correction and interpolation; the original step count is kept.
         let sinceInterruption = lastInterruptionTMs.map { Double(event.tMs) - Double($0) } ?? .infinity
         guard moving, sinceInterruption >= 450, (1.4...18).contains(event.accelRange) else {
             clearCadence()
@@ -105,12 +105,12 @@ struct StartupStrideAdaptation {
             return baseM
         }
 
-        // 步频先验只补 Weinberg 步长的缺口。单步增量最多 12 cm 或基础步长的 18%。
+        // The cadence prior only fills the shortfall of the Weinberg step length. Per-step increment at most 12 cm or 18% of the base step length.
         let cadenceHz = 2000 / (interval + previousInterval)
         let cadenceLengthM = FusionMath.clamp(0.66 + 0.22 * (cadenceHz - 1.8), 0.48, 0.80)
         let deficitM = max(0, min(cadenceLengthM - baseM, 0.12, 0.18 * baseM, maximumM - baseM))
 
-        // 以步的中点衡量离起步段结束还有多远，最后一段平滑退回基础步长。
+        // Measure how far the step midpoint is from the end of the start-up phase, and ease back to the base step length over the last part.
         let distanceWeight = (Self.distanceLimitM - baseDistanceM + 0.5 * baseM) / 3.0
         let timeWeight = (Self.durationLimitMs - elapsedMs) / 3000
         let weight = FusionMath.clamp(min(distanceWeight, timeWeight), 0, 1)

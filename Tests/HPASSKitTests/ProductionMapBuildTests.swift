@@ -1,12 +1,12 @@
 import XCTest
 @testable import HPASSKit
 
-/// 云端出图流水线（MultiSessionFusion.buildProduction，hpass-build 和评估共用）：
-/// 多个会话各带已知的整体磁场偏移，检查偏移解对、和会话顺序无关、和主体连不上的会话不进云端磁场图、
-/// 评估默认（不筛、不排除）和 sequential 的行为。
+/// The cloud build pipeline (MultiSessionFusion.buildProduction, shared by hpass-build and evaluation):
+/// several sessions each with a known overall field offset; check that offsets are solved, the result is order-independent, sessions disconnected from the main body stay out of the cloud field map,
+/// and the evaluation default (no screening, no exclusion) and sequential behaviour.
 final class ProductionMapBuildTests: XCTestCase {
-    /// 四条互相重叠的路线（a 最长，当基准）+ 一条和别的都不重叠的（e，房间左边 x ≤ 110）。
-    /// 每条第一段都沿 +y 直走 ≥ 2 m（建图靠这段定 ARKit → 地图的旋转）
+    /// Four mutually overlapping routes (a is the longest, the reference) + one overlapping none (e, left side of the room x ≤ 110).
+    /// Each first leg goes straight along +y for ≥ 2 m (the build uses it to fix the ARKit → map rotation)
     static let routes: [(name: String, waypoints: [Point2], dz: Double)] = [
         ("a", SyntheticRoom.buildRoute, 0),
         ("b", [Point2(250, 150), Point2(250, 400), Point2(600, 400), Point2(600, 300), Point2(250, 300), Point2(250, 200),
@@ -39,7 +39,7 @@ final class ProductionMapBuildTests: XCTestCase {
     func build(_ set: String, _ names: [String] = all,
                _ options: MultiSessionFusion.ProductionOptions = .cloud) throws -> MultiSessionFusion.ProductionBuild {
         let s = try load(set, names)
-        // 这里测的是偏移联合求解 / 分量排除，要求精确到 0.05 µT：关掉多遍对齐（它会把轨迹挪几厘米），对齐另有 SessionRegistrationTests
+        // This tests the joint offset solve / component exclusion to 0.05 µT: multi-pass alignment is off (it moves tracks by a few cm); alignment is covered by SessionRegistrationTests
         var opt = options
         if opt.registration == nil { opt.registration = false }
         return try XCTUnwrap(fusion.buildProduction(s, ble: Array(repeating: [], count: s.count), options: opt))
@@ -48,7 +48,7 @@ final class ProductionMapBuildTests: XCTestCase {
         try XCTUnwrap(r.reports.first { $0.name == name }?.offsetUT, name)
     }
 
-    /// 云端：偏移解对（解出的偏移比无偏移时多出的正好是注入的），每格均值和无偏移时一样，孤立会话不进磁场图
+    /// Cloud: offsets solved (the solved offset minus the zero-offset one is exactly the injected one), per-cell means same as with no offset, the isolated session stays out of the field map
     func testCloudRemovesOffsetsAndExcludesIsolatedSession() throws {
         let off = try build("off"), zero = try build("zero")
         XCTAssertTrue(off.quality.allSatisfy(\.kept), "\(off.quality.map { ($0.name, $0.reason ?? "") })")
@@ -56,30 +56,30 @@ final class ProductionMapBuildTests: XCTestCase {
         XCTAssertEqual(off.offMain, ["e"])
         XCTAssertEqual(off.magExcluded, ["e"])
         XCTAssertEqual(off.magnetic.reports.map(\.name), ["a", "b", "c", "d"])
-        // 只看真有样本的格子（MagneticFieldBuilder.build 会往外补 150 cm）：e 走的 x ≤ 110（第 0～2 列）一个样本都没有
+        // Only cells with real samples (MagneticFieldBuilder.build fills 150 cm outward): e's x ≤ 110 (columns 0–2) has no samples
         let snap = off.magnetic.builder.snapshot(), cols = off.magnetic.builder.cols
-        for (k, n) in snap.counts.enumerated() where k % cols < 3 { XCTAssertEqual(n, 0, "格 \(k)") }
-        // 偏移：基准 a 固定 0；只加了竖直分量，所以和无偏移时比，竖直多 dz，水平不变
+        for (k, n) in snap.counts.enumerated() where k % cols < 3 { XCTAssertEqual(n, 0, "cell \(k)") }
+        // Offsets: reference a fixed at 0; only the vertical component was added, so compared with no offset, vertical gains dz, horizontal unchanged
         for r in Self.routes where r.name != "e" {
             let o = try offset(off.magnetic, r.name), z = try offset(zero.magnetic, r.name)
             XCTAssertEqual(o.vertical - z.vertical, r.dz, accuracy: 0.05, r.name)
             XCTAssertEqual(o.horizontal - z.horizontal, 0, accuracy: 0.05, r.name)
             XCTAssertGreaterThan(try XCTUnwrap(off.magnetic.reports.first { $0.name == r.name }).samplesUsed, 100, r.name)
         }
-        // 每格均值：减掉偏移后和无偏移时一样。总强度 |B| = √(Bh² + Bz²) 加竖直偏移后各处变化不一样
-        // （dz·Bz/|B|，这里 Bz/|B| 在 0.76～0.96 之间），只能整体减一个中位数，所以放宽
+        // Per-cell means: after subtracting offsets, same as with no offset. Total |B| = √(Bh² + Bz²) changes differently everywhere with a vertical offset
+        // (dz·Bz/|B|, here Bz/|B| is between 0.76 and 0.96), and only one median can be subtracted overall, hence the looser tolerance
         let zs = zero.magnetic.builder.snapshot()
         var compared = 0
         for k in snap.counts.indices where snap.counts[k] >= 5 && zs.counts[k] >= 5 {
             compared += 1
-            XCTAssertEqual(snap.means[k * 3], zs.means[k * 3], accuracy: 2.0, "格 \(k) |B|")
-            XCTAssertEqual(snap.means[k * 3 + 1], zs.means[k * 3 + 1], accuracy: 0.05, "格 \(k) Bz")
-            XCTAssertEqual(snap.means[k * 3 + 2], zs.means[k * 3 + 2], accuracy: 0.05, "格 \(k) Bh")
+            XCTAssertEqual(snap.means[k * 3], zs.means[k * 3], accuracy: 2.0, "cell \(k) |B|")
+            XCTAssertEqual(snap.means[k * 3 + 1], zs.means[k * 3 + 1], accuracy: 0.05, "cell \(k) Bz")
+            XCTAssertEqual(snap.means[k * 3 + 2], zs.means[k * 3 + 2], accuracy: 0.05, "cell \(k) Bh")
         }
         XCTAssertGreaterThan(compared, 40)
     }
 
-    /// 评估默认：不筛、不排除。主体部分和「不筛 + 只用主体」一样，孤立会话的格子也在图里
+    /// Evaluation default: no screening, no exclusion. The main body equals "no screening + main body only", and the isolated session's cells are in the map too
     func testEvalFusionKeepsIsolatedComponent() throws {
         let keep = try build("off", Self.all, .init(qualityGate: false, mainComponentOnly: false))
         let main = try build("off", Self.all, .init(qualityGate: false, mainComponentOnly: true))
@@ -88,19 +88,19 @@ final class ProductionMapBuildTests: XCTestCase {
         XCTAssertEqual(keep.offMain, ["e"])
         XCTAssertTrue(keep.magExcluded.isEmpty)
         XCTAssertEqual(keep.magnetic.reports.map(\.name), Self.all)
-        XCTAssertNil(try XCTUnwrap(keep.magnetic.reports.last).offsetUT, "单独一个分量，没有偏移可解")
+        XCTAssertNil(try XCTUnwrap(keep.magnetic.reports.last).offsetUT, "a single component on its own, no offset to solve")
         let ks = keep.magnetic.builder.snapshot(), ms = main.magnetic.builder.snapshot(), cols = keep.magnetic.builder.cols
         var eCells = 0
         for k in ks.counts.indices {
             if k % cols < 3 { if ks.counts[k] >= 5 { eCells += 1 }; continue }
-            XCTAssertEqual(ks.counts[k], ms.counts[k], "格 \(k)")
+            XCTAssertEqual(ks.counts[k], ms.counts[k], "cell \(k)")
             guard ks.counts[k] > 0 else { continue }
-            for c in 0..<3 { XCTAssertEqual(ks.means[k * 3 + c], ms.means[k * 3 + c], accuracy: 1e-6, "格 \(k)") }
+            for c in 0..<3 { XCTAssertEqual(ks.means[k * 3 + c], ms.means[k * 3 + c], accuracy: 1e-6, "cell \(k)") }
         }
         XCTAssertGreaterThan(eCells, 5)
     }
 
-    /// 结果和会话顺序无关（云端和评估默认两种）
+    /// The result does not depend on session order (both cloud and evaluation default)
     func testOrderIndependent() throws {
         let perm = ["d", "e", "b", "a", "c"]
         for opt in [MultiSessionFusion.ProductionOptions.cloud, .init(qualityGate: false, mainComponentOnly: false)] {
@@ -110,7 +110,7 @@ final class ProductionMapBuildTests: XCTestCase {
             let xs = x.magnetic.builder.snapshot(), ys = y.magnetic.builder.snapshot()
             XCTAssertEqual(xs.counts, ys.counts)
             for k in xs.counts.indices where xs.counts[k] > 0 {
-                for c in 0..<3 { XCTAssertEqual(xs.means[k * 3 + c], ys.means[k * 3 + c], accuracy: 1e-6, "格 \(k)") }
+                for c in 0..<3 { XCTAssertEqual(xs.means[k * 3 + c], ys.means[k * 3 + c], accuracy: 1e-6, "cell \(k)") }
             }
             for r in x.magnetic.reports where r.offsetUT != nil {
                 let o = try offset(y.magnetic, r.name), p = try XCTUnwrap(r.offsetUT)
@@ -119,7 +119,7 @@ final class ProductionMapBuildTests: XCTestCase {
                 XCTAssertEqual(o.horizontal, p.horizontal, accuracy: 1e-6, r.name)
             }
         }
-        // 评估接口：报告按输入顺序，磁场图一样
+        // Evaluation API: reports in input order, the same field map
         let a = try SessionEvaluator.buildMaps(sessions: dirs("off", Self.all), map: map)
         let b = try SessionEvaluator.buildMaps(sessions: dirs("off", perm), map: map)
         XCTAssertEqual(b.reports.map(\.name), perm)
@@ -131,7 +131,7 @@ final class ProductionMapBuildTests: XCTestCase {
         }
     }
 
-    /// 评估接口：production = 云端；默认 fusion 不排除但报出云端会排除谁
+    /// Evaluation API: production = cloud; the default fusion does not exclude but reports whom the cloud would exclude
     func testBuildMapsModes() throws {
         let pr = try SessionEvaluator.buildMaps(sessions: dirs("off", Self.all), map: map, mode: .production)
         XCTAssertEqual(pr.components, 2)
@@ -139,7 +139,7 @@ final class ProductionMapBuildTests: XCTestCase {
         XCTAssertEqual(pr.offMain, ["e"])
         XCTAssertTrue(pr.rejected.isEmpty, "\(pr.rejected)")
         XCTAssertEqual(pr.reports.map(\.name), ["a", "b", "c", "d"])
-        let cloud = try build("off", Self.all, .init(registration: true))   // 和 buildMaps 一样（这张图没有通道，自动对齐）
+        let cloud = try build("off", Self.all, .init(registration: true))   // same as buildMaps (this map has no corridors, aligned automatically)
         XCTAssertEqual(pr.field.cells, cloud.magnetic.field.cells)
         let fu = try SessionEvaluator.buildMaps(sessions: dirs("off", Self.all), map: map)
         XCTAssertTrue(fu.magExcluded.isEmpty)

@@ -1,11 +1,11 @@
 import Foundation
 
-/// 地图几何指纹（NAV-001）。
+/// Map geometry fingerprint (NAV-001).
 ///
-/// 之前各处缓存用「数量 / id」判断地图有没有变（通道条数、货架数、门墙个数、单元 id），
-/// 挪了一面墙、一扇门、一个货架或者改了通道走向但数量不变时，可走区域、房间图、路径规划器、货架射线模型
-/// 都会继续用旧几何。这里按**实际坐标**算一个稳定的 64 位哈希（FNV-1a），坐标量化到 0.1 mm，
-/// 跨进程 / 跨设备都一样（不用 Swift 的随机化 Hasher）。
+/// Caches used to decide whether the map changed by "count / id" (number of aisles, shelves, doors and walls, unit ids).
+/// Moving a wall, a door or a shelf, or changing an aisle's direction without changing counts, left walkable areas, the room graph, the route planner and the shelf ray model
+/// on the old geometry. This computes a stable 64-bit hash (FNV-1a) over the **actual coordinates**, quantized to 0.1 mm,
+/// identical across processes and devices (Swift's randomized Hasher is not used).
 public struct MapGeometryHasher {
     private var h: UInt64 = 0xcbf2_9ce4_8422_2325
 
@@ -24,7 +24,7 @@ public struct MapGeometryHasher {
 
     public mutating func add(_ d: Double) {
         guard d.isFinite else { add(UInt64.max); return }
-        // 0.1 mm 量化：浮点的最后一位噪声（读 JSON、平移再平移回来）不算变化
+        // 0.1 mm quantization: last-bit float noise (reading JSON, shifting and shifting back) does not count as a change
         add(UInt64(bitPattern: Int64((d * 100).rounded())))
     }
 
@@ -49,9 +49,9 @@ public struct MapGeometryHasher {
 }
 
 extension StoreMap {
-    /// 影响**定位和导航**的全部几何的指纹：尺寸、货架（位置 / 尺寸 / 旋转）、通道（端点 / 宽度）、
-    /// 地面多边形、单元（id / 类别 / 多边形）、不可走多边形、墙 / 门 / 开口等其他元素、原点平移、AR 变换和坐标系 id。
-    /// 任何一项改了（哪怕数量不变）值就变；缓存（可走区域、房间图、规划器、射线模型）应以它为键。
+    /// Fingerprint of all geometry that affects **positioning and navigation**: size, shelves (position / size / rotation), aisles (end points / width),
+    /// floor polygons, units (id / category / polygon), non-walkable polygons, walls / doors / openings and other elements, origin shift, AR transform and frame id.
+    /// Any change (even with the same counts) changes the value; caches (walkable area, room graph, planner, ray model) should be keyed on it.
     public var geometryHash: String {
         var g = MapGeometryHasher()
         g.add(width); g.add(height)

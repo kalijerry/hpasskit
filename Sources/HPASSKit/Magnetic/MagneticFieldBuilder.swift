@@ -1,10 +1,10 @@
 import Foundation
 
-/// 现场校准：把「走过已知位置时测到的磁场」累积成网格地图。
+/// On-site calibration: accumulates "fields measured while passing known positions" into a grid map.
 ///
-/// 位置来自操作者在已知点位上点「到达 / 离开」记下的时间：点位之间按匀速直线插值，
-/// 在点位上停留的时间用该点位置。多次校准可以反复 `addTrack`，每格用 Welford 在线算法累积。
-/// 非线程安全。
+/// Positions come from times the operator recorded with "arrive / leave" at known points: straight-line constant-speed interpolation between points,
+/// and the point's position while staying there. Repeated calibrations can call `addTrack` again; each cell accumulates with Welford's online algorithm.
+/// Not thread-safe.
 public final class MagneticFieldBuilder {
     public let widthCm: Double
     public let heightCm: Double
@@ -14,10 +14,10 @@ public final class MagneticFieldBuilder {
     public private(set) var sampleCount = 0
 
     private var counts: [Int]
-    private var means: [Double]   // 每格 3 个：|B|, Bz, Bh
+    private var means: [Double]   // 3 per cell: |B|, Bz, Bh
     private var m2s: [Double]
 
-    /// 时间轴上的一个已知位置。
+    /// A known position on the timeline.
     public struct Waypoint {
         public var tMs: Int64
         public var position: Point2
@@ -36,7 +36,7 @@ public final class MagneticFieldBuilder {
         }
     }
 
-    /// 可序列化的累积状态，用来存盘 / 恢复。
+    /// Serializable accumulation state, for saving / restoring.
     public struct Snapshot: Codable {
         public var widthCm: Double
         public var heightCm: Double
@@ -58,7 +58,7 @@ public final class MagneticFieldBuilder {
         m2s = means
     }
 
-    /// 从存盘状态恢复。尺寸或数组长度对不上时返回 nil。
+    /// Restores from saved state. nil when the size or array lengths do not match.
     public convenience init?(snapshot s: Snapshot) {
         guard s.widthCm > 0, s.heightCm > 0, s.cellCm > 0 else { return nil }
         self.init(widthCm: s.widthCm, heightCm: s.heightCm, cellCm: s.cellCm)
@@ -80,9 +80,9 @@ public final class MagneticFieldBuilder {
         sampleCount = 0
     }
 
-    /// 累积一个已知位置的特征。位置在地图外返回 false。
+    /// Accumulates the features at one known position. Returns false outside the map.
     @discardableResult
-    /// p 所在格子的下标（地图外为 nil）
+    /// Index of the cell containing p (nil outside the map)
     public func cellIndex(_ p: Point2) -> Int? {
         guard p.x >= 0, p.x <= widthCm, p.y >= 0, p.y <= heightCm else { return nil }
         return min(Int(p.y / cellCm), rows - 1) * cols + min(Int(p.x / cellCm), cols - 1)
@@ -105,8 +105,8 @@ public final class MagneticFieldBuilder {
         return true
     }
 
-    /// 按时间插值出每个样本的位置并累积。返回实际用到的样本数。
-    /// `waypoints` 必须按时间升序；第一个之前、最后一个之后的样本丢弃。
+    /// Interpolates each sample's position by time and accumulates it. Returns the number of samples actually used.
+    /// `waypoints` must be in ascending time; samples before the first and after the last are dropped.
     @discardableResult
     public func addTrack(waypoints: [Waypoint], samples: [TimedFeature]) -> Int {
         guard waypoints.count >= 2 else { return 0 }
@@ -125,17 +125,17 @@ public final class MagneticFieldBuilder {
         return used
     }
 
-    /// 有足够样本的格子数。
+    /// Number of cells with enough samples.
     public func validCells(minSamples: Int = 5) -> Int { counts.reduce(0) { $0 + ($1 >= minSamples ? 1 : 0) } }
     public var totalCells: Int { cols * rows }
 
-    /// 生成地图。样本不足的格子用周围有效格子反距离加权补齐（半径内），补出来的格子标准差放大。
-    /// 空格子怎么补：反距离加权，或高斯过程（局部，最近 12 个有数据的格子）
+    /// Builds the map. Cells without enough samples are filled by inverse-distance weighting of valid cells around them (within a radius), with an enlarged standard deviation.
+    /// How empty cells are filled: inverse-distance weighting, or a Gaussian process (local, nearest 12 cells with data)
     public enum FillMethod: String { case idw, gp }
     public var fillMethod: FillMethod = MagneticFieldBuilder.defaultFillMethod
-    /// 高斯过程的相关长度（cm）：磁场在多远内是相关的
+    /// Gaussian process correlation length (cm): how far the field stays correlated
     public var gpLengthCm = MagneticFieldBuilder.defaultGPLengthCm
-    /// 评估 / 实验用的全局默认（hpass-eval 的命令行开关改它们；产品不改）
+    /// Global defaults for evaluation / experiments (hpass-eval command-line switches change them; the product does not)
     nonisolated(unsafe) public static var defaultFillMethod: FillMethod = .gp
     nonisolated(unsafe) public static var defaultGPLengthCm = 100.0
     nonisolated(unsafe) public static var defaultFillRadiusCm = 150.0
@@ -180,7 +180,7 @@ public final class MagneticFieldBuilder {
                 }
                 if wsum > 0 {
                     cells[j * cols + i] = m * (1 / wsum)
-                    // 补出来的格子不太可信，离真实数据越远越不可信：50 cm 处放大 1.5 倍，150 cm 处 2.5 倍
+                    // Filled cells are less trustworthy, more so further from real data: ×1.5 at 50 cm, ×2.5 at 150 cm
                     sigmas[j * cols + i] = s * ((1 + dmin / 100) / wsum)
                 }
             }
@@ -188,14 +188,14 @@ public final class MagneticFieldBuilder {
         return MagneticFieldMap(widthCm: widthCm, heightCm: heightCm, cellCm: cellCm, cells: cells, sigmas: sigmas)
     }
 
-    /// 局部高斯过程补空格：取半径内最近的至多 12 个有数据格，平方指数核，减去局部均值后做回归；
-    /// 预测方差直接加到这格的标准差上（离数据越远越不确定，自然比反距离的经验放大更合理）。
+    /// Local Gaussian process fill: take up to the 12 nearest cells with data within the radius, squared-exponential kernel, regress after subtracting the local mean;
+    /// the predictive variance is added to the cell's standard deviation (more uncertain further from data, more principled than the empirical inverse-distance inflation).
     private func gpFill(_ cells: inout [MagneticFeature?], _ sigmas: inout [MagneticFeature?],
                         original: [MagneticFeature?], originalSig: [MagneticFeature?], reach: Int, radius: Double) {
         let l2 = 2 * gpLengthCm * gpLengthCm
         for j in 0..<rows {
             for i in 0..<cols where original[j * cols + i] == nil {
-                var nb: [(Double, Double, MagneticFeature, MagneticFeature)] = []   // dx, dy, 值, 标准差
+                var nb: [(Double, Double, MagneticFeature, MagneticFeature)] = []   // dx, dy, value, std dev
                 for dj in -reach...reach {
                     for di in -reach...reach {
                         let ii = i + di, jj = j + dj
@@ -208,7 +208,7 @@ public final class MagneticFieldBuilder {
                 guard !nb.isEmpty else { continue }
                 if nb.count > 12 { nb = Array(nb.sorted { $0.0 * $0.0 + $0.1 * $0.1 < $1.0 * $1.0 + $1.1 * $1.1 }.prefix(12)) }
                 let n = nb.count
-                // 局部均值和方差（信号方差 σf² 用邻居的离散程度，至少 1 µT²）
+                // Local mean and variance (signal variance σf² from the neighbours' spread, at least 1 µT²)
                 var mean = MagneticFeature(total: 0, vertical: 0, horizontal: 0)
                 for x in nb { mean = mean + x.2 * (1 / Double(n)) }
                 var varSum = 0.0
@@ -233,7 +233,7 @@ public final class MagneticFieldBuilder {
                 var v = sf2
                 for a in 0..<n { v -= ks[a] * alpha[a] }
                 let sd = max(v, 0).squareRoot()
-                // 邻居的观测噪声也带上（取平均）
+                // Include the neighbours' observation noise too (averaged)
                 var sAvg = MagneticFeature(total: 0, vertical: 0, horizontal: 0)
                 for x in nb { sAvg = sAvg + x.3 * (1 / Double(n)) }
                 cells[j * cols + i] = pred
@@ -274,7 +274,7 @@ public final class MagneticFieldBuilder {
 }
 
 extension MagneticFieldMap {
-    /// 写回地图 JSON 的 `magField` 节点（与 `StoreDataLoader.loadMagneticField` 对应）。
+    /// Writes back the `magField` node of the map JSON (counterpart of `StoreDataLoader.loadMagneticField`).
     public func jsonObject() -> [String: Any] {
         func enc(_ a: [MagneticFeature?]) -> [Any] {
             a.map { f in
@@ -290,8 +290,8 @@ extension MagneticFieldMap {
     private func round3(_ v: Double) -> Double { (v * 1000).rounded() / 1000 }
 }
 
-/// 一张地图的建图累积状态：磁场每格统计 + 蓝牙指纹累积 + 已经加进去的会话。
-/// 增量建图时存盘，新会话只往上追加；旧会话删掉也不影响地图。
+/// Map building state of one map: per-cell field statistics + Bluetooth fingerprint accumulation + sessions already added.
+/// Saved for incremental building; new sessions are only appended, and deleting old sessions does not affect the map.
 public struct MapBuildState: Codable {
     public var field: MagneticFieldBuilder.Snapshot
     public var ble: BLEFingerprintBuilder.State

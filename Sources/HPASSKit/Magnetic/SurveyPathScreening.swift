@@ -1,9 +1,9 @@
 import Foundation
 
-/// 调查员的复采规划，不更新磁场图，也不评判顾客定位。只读无序的会话摘要，不读轨迹或传感器。
+/// Re-survey planning for surveyors. It does not update the field map and does not judge customer positioning. It reads only unordered session summaries, never tracks or sensors.
 public enum SurveyPathScreening {
-    /// 格号只在同一张图、同一几何版本和同一栅格下有意义。
-    /// gridID 由调用方绑定楼层、坐标系、原点、格宽和行列布局；不能只用格数。
+    /// Cell numbers are only meaningful within the same map, geometry version and grid.
+    /// gridID is bound by the caller to the floor, frame, origin, cell size and row/column layout; a cell count alone is not enough.
     public struct Grid: Equatable, Decodable {
         public let mapID: String
         public let geometryVersion: Int64
@@ -16,20 +16,20 @@ public enum SurveyPathScreening {
         }
     }
 
-    /// 一次真实完成的调查一条，重传沿用 walkID。调用方只提供获准使用的 survey；
-    /// 不从定位、盲测、封存或云端累计涂色推断格证据。旧记录的未知值保留 nil。
+    /// One per survey actually completed; re-uploads keep the walkID. Callers pass only surveys approved for use;
+    /// cell evidence is never inferred from positioning, blind tests, sealed data or accumulated cloud paint. Unknown values in old records stay nil.
     public struct Summary: Equatable, Decodable {
         public let walkID: String
         public var grid: Grid?
         public var capturedAtMs: Int64?
         public var score: Int?
-        public var normalShare: Double?    // 正常 AR 帧 / 全部 AR 帧；分母为 0 时为 nil
-        /// 端上及对应构建均明确接纳才为 true；任一拒收为 false，证据不全为 nil。
+        public var normalShare: Double?    // normal AR frames / all AR frames; nil when the denominator is 0
+        /// true only when both the device and the matching build explicitly accepted it; false if either rejected; nil when the evidence is incomplete.
         public var kept: Bool?
         public var excluded: Bool?
-        /// 剔除坏段、前后扩展段、未对齐段后实际覆盖的格；非插值、非规划线。一趟每格至多一票。
+        /// Cells actually covered after dropping bad segments, extension segments and unaligned segments; not interpolated, not planned lines. At most one vote per cell per walk.
         public var coveredCells: Set<Int>
-        /// 有明确替代关系才填写；单纯复走不填。替代只在双方覆盖的格生效。
+        /// Filled only for an explicit supersede relation; a plain re-walk leaves it empty. Superseding applies only to cells both cover.
         public var supersedes: Set<String>
 
         public init(walkID: String, grid: Grid?, capturedAtMs: Int64?, score: Int?, normalShare: Double?,
@@ -46,8 +46,8 @@ public enum SurveyPathScreening {
         }
     }
 
-    /// 80 分来自 CollectionQualityMonitor 的“好”等级；0.80 参考其 10 秒窗跟踪告警线。
-    /// 用它们筛整趟、以及三趟算充足，都只是待验证的规划门槛。刷新票保留期不是调查有效期。
+    /// 80 comes from the "good" grade of CollectionQualityMonitor; 0.80 follows its 10-second tracking alarm line.
+    /// Using them to screen whole walks, and calling three walks sufficient, are planning thresholds still to be validated. Refresh-vote retention is not survey validity.
     public struct Policy {
         public var minimumScore: Int
         public var minimumNormalShare: Double
@@ -66,7 +66,7 @@ public enum SurveyPathScreening {
     public enum Coverage: Equatable { case uncovered, thin, coveredWell }
     public struct Cell: Equatable {
         public let coverage: Coverage
-        /// 代表走线在首位；其余合格独立走线仍保留为佐证。顺序不依赖输入顺序。
+        /// The representative walk comes first; other qualifying independent walks are kept as corroboration. The order does not depend on input order.
         public let supportingWalkIDs: [String]
         public var bestWalkID: String? { supportingWalkIDs.first }
     }
@@ -75,16 +75,16 @@ public enum SurveyPathScreening {
         case invalidID, conflictingSummary, notKept, excludedOrUnknown, incompatibleGrid
         case invalidQuality, lowScore, lowNormalShare, invalidTime, expired
     }
-    /// 只显示该会话在这些格内的合格片段，而非整条原始轨迹。
+    /// Shows only this session's qualifying pieces inside these cells, not the whole raw track.
     public struct DisplayPath: Equatable {
         public let walkID: String
         public let cellIDs: Set<Int>
     }
     public struct Report: Equatable {
-        public let cells: [Int: Cell]          // 当前目标中的全部可走格，包括从未覆盖的
+        public let cells: [Int: Cell]          // all walkable cells in the current target, including never-covered ones
         public let rejected: [String: Rejection]
 
-        /// 按稳定 ID 排序；一条代表线即使赢了多格也只返回一次。
+        /// Sorted by stable ID; a representative walk is returned once even if it wins several cells.
         public var pathsToShow: [DisplayPath] {
             var masks = [String: Set<Int>]()
             for (k, cell) in cells {
@@ -107,7 +107,7 @@ public enum SurveyPathScreening {
         let time: Int64
     }
 
-    /// 两个时间均为 Unix 毫秒；nowMs 由调用方固定以便复算。年龄等于上限仍有效。
+    /// Both times are Unix milliseconds; nowMs is fixed by the caller so results can be recomputed. An age equal to the limit is still valid.
     public static func evaluate(summaries: [Summary], targetCells: Set<Int>, grid: Grid,
                                 nowMs: Int64, policy: Policy) throws -> Report {
         guard validID(grid.mapID), validID(grid.gridID), grid.geometryVersion > 0 else { throw InputError.invalidGrid }
@@ -121,7 +121,7 @@ public enum SurveyPathScreening {
         var candidates = [Candidate]()
         for (id, copies) in Dictionary(grouping: summaries, by: \.walkID) {
             guard validID(id) else { rejected[id] = .invalidID; continue }
-            // 同 ID 只能是同一份摘要的重传；字段矛盾（例如一份标记为排除）时不猜哪份对。
+            // The same ID can only be a re-upload of the same summary; with conflicting fields (e.g. one marked excluded) we do not guess which is right.
             guard let s = copies.first, copies.dropFirst().allSatisfy({ $0 == s }) else {
                 rejected[id] = .conflictingSummary; continue
             }
@@ -137,7 +137,7 @@ public enum SurveyPathScreening {
             candidates.append(Candidate(summary: s, score: score, normalShare: share, time: time))
         }
 
-        // 质量优先于新鲜度；同分、同 AR 比例、同时间才按稳定 ID 打破平局。
+        // Quality before freshness; ties on score, AR share and time are broken by stable ID.
         candidates.sort { a, b in
             if a.score != b.score { return a.score > b.score }
             if a.normalShare != b.normalShare { return a.normalShare > b.normalShare }
@@ -153,7 +153,7 @@ public enum SurveyPathScreening {
         var cells = [Int: Cell]()
         for k in targetCells {
             let visits = byCell[k] ?? []
-            // A→B→C 的替代可连续生效；必须是严格更新的合格走线。同刻互指不能互相抹掉。
+            // Supersedes chain A→B→C; the replacement must be a strictly newer qualifying walk. Walks pointing at each other at the same time cannot erase each other.
             var replacedAt = [String: Int64]()
             for visit in visits {
                 for old in visit.summary.supersedes {

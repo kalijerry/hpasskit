@@ -5,7 +5,7 @@ final class HardIronCalibrationTests: XCTestCase {
     private let bias = [-3.0, -98.0, -637.0]
     private let world = [18.0, 0.0, -46.0]
 
-    /// 绕 x、y、z 依次转的矩阵（设备 → 世界）
+    /// Rotation about x, y, z in turn (device → world)
     private func rot(_ a: Double, _ b: Double, _ c: Double) -> [[Double]] {
         let rx: [[Double]] = [[1, 0, 0], [0, cos(a), -sin(a)], [0, sin(a), cos(a)]]
         let ry: [[Double]] = [[cos(b), 0, sin(b)], [0, 1, 0], [-sin(b), 0, cos(b)]]
@@ -25,7 +25,7 @@ final class HardIronCalibrationTests: XCTestCase {
         return out
     }
 
-    /// 合成「画 8 字」：读数 m = Rᵀ w + b + 噪声
+    /// Synthetic figure-8: reading m = Rᵀ w + b + noise
     private func feed(_ cal: inout HardIronCalibration, amp: Double, seconds: Double = 30, noise: Double = 1,
                       transpose: Bool = false, extraField: Double = 0) {
         var g = SystemRandomNumberGenerator()
@@ -77,12 +77,12 @@ final class HardIronCalibrationTests: XCTestCase {
         var cal = HardIronCalibration()
         feed(&cal, amp: 1.2, extraField: 25)
         XCTAssertNil(cal.result)
-        if case .noisy = cal.issue {} else { XCTFail("应提示附近磁场乱：\(String(describing: cal.issue))") }
+        if case .noisy = cal.issue {} else { XCTFail("should warn that the nearby field is disturbed: \(String(describing: cal.issue))") }
     }
 
     func testQuickCheckSpotsShiftedBias() {
-        let stored = [31.0, 100.0, -636.0]          // 11/9 的偏置
-        let now = [(Double, Double, Double)](repeating: (17.0, -93.0, -682.0), count: 60)   // 今天的读数
+        let stored = [31.0, 100.0, -636.0]          // bias from 11/9
+        let now = [(Double, Double, Double)](repeating: (17.0, -93.0, -682.0), count: 60)   // today's readings
         XCTAssertEqual(HardIronCheck.shifted(raw: now, bias: stored), true)
         XCTAssertEqual(HardIronCheck.shifted(raw: now, bias: bias), false)
         XCTAssertNil(HardIronCheck.shifted(raw: Array(now.prefix(5)), bias: bias))

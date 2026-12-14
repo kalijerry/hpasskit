@@ -1,24 +1,24 @@
 import Foundation
 
-/// 地图原点平移：新内容伸到 x < 0 或 y < 0（接着扫往左 / 往上扩）时，整张图平移一次，让坐标重新从留白开始。
+/// Map origin shift: when new content extends to x < 0 or y < 0 (continued scanning to the left / up), shift the whole map once so coordinates start at the margin again.
 ///
-/// 只处理地图本身：map.json（元素、单元、floor / obstacle 多边形、connectors、geoRef 的 lon0/lat0、geoAnchor、
-/// arAlign.pRef、宽高、originOffsetCm 累加）和特征地图旁注（`WorldMapSidecar.shifted`，frameId 不变）。
-/// 磁场图 / 涂色 / 蓝牙这些按格子存的本机数据在几何一变时本来就会被清掉（尺寸对不上），不搬运；
-/// 采集会话文件不改写：会话 meta 记着录制时的偏移，读的时候按差值换算（`SurveySessionLoader`）。
+/// Only the map itself is handled: map.json (elements, units, floor / obstacle polygons, connectors, geoRef lon0/lat0, geoAnchor,
+/// arAlign.pRef, width/height, cumulative originOffsetCm) and the feature-map sidecar (`WorldMapSidecar.shifted`, frameId unchanged).
+/// Grid-based phone data (magnetic map / paint / BLE) is cleared anyway when the geometry changes (sizes no longer match), so it is not moved;
+/// survey session files are not rewritten: session meta records the offset at recording time and readers convert by the difference (`SurveySessionLoader`).
 ///
-/// 平移量必须是 `stepCm`（50 cm，磁场格 50 cm、涂色格 25 cm 的公倍数）的整数倍。
+/// The shift must be a multiple of `stepCm` (50 cm, a common multiple of the 50 cm field cells and 25 cm paint cells).
 public enum MapFrameShift {
     public static let stepCm = 50.0
 
     public enum ShiftError: Error, CustomStringConvertible {
         case notMultiple(Point2)
         public var description: String {
-            switch self { case .notMultiple(let p): return "原点平移量 \(p) 不是 \(Int(MapFrameShift.stepCm)) cm 的整数倍" }
+            switch self { case .notMultiple(let p): return L("frameShift.notMultiple", "Origin shift {0} is not a multiple of {1} cm", p, Int(MapFrameShift.stepCm)) }
         }
     }
 
-    /// 内容范围的最小坐标是 (minX, minY) 时，为了留出 marginCm 留白需要的平移（向上取到 stepCm 的整数倍；不需要时为 0）
+    /// The shift needed to leave a marginCm margin when the content's minimum coordinate is (minX, minY) (rounded up to a multiple of stepCm; 0 when not needed)
     public static func requiredShift(minX: Double, minY: Double, marginCm: Double = RoomMapBuilder.marginCm) -> Point2 {
         func need(_ m: Double) -> Double {
             guard m < marginCm - 0.05 else { return 0 }
@@ -32,7 +32,7 @@ public enum MapFrameShift {
         guard ok(s.x), ok(s.y) else { throw ShiftError.notMultiple(s) }
     }
 
-    /// map.json 整体平移（新坐标 = 旧坐标 + shift）
+    /// Shift the whole map.json (new = old + shift)
     public static func apply(mapJSON: Data, shift: Point2) throws -> Data {
         try check(shift)
         var root = try MapGeometry.root(mapJSON)
@@ -40,7 +40,7 @@ public enum MapFrameShift {
         return try MapGeometry.data(root)
     }
 
-    /// 同上，直接改字典
+    /// Same, editing the dictionary directly
     public static func apply(_ root: inout [String: Any], shift s: Point2) {
         let t = MapARTransform(pRef: s, aRef: .zero, phi: 0)
         let r1 = MapGeometry.r1

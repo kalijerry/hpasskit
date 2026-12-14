@@ -3,7 +3,7 @@ import XCTest
 @testable import HPASSKit
 
 final class CoveragePaintTests: XCTestCase {
-    /// 一条 2 m 宽、20 m 长的横通道
+    /// A 2 m wide, 20 m long horizontal corridor
     private let crosses = [CrossSegment(code: "C", a: Point2(100, 500), b: Point2(2100, 500), lineWidth: 200)]
 
     func testCenterPassPaintsOnlyPartOfWidthEdgesFillIt() {
@@ -11,7 +11,7 @@ final class CoveragePaintTests: XCTestCase {
         for x in stride(from: 100.0, through: 2100, by: 15) { p.paint(at: Point2(x, 500)) }
         let center = p.fraction(corridor: 0)
         XCTAssertGreaterThan(center, 0.3)
-        XCTAssertLessThan(center, 0.5)                  // 圆圈 40 cm：只涂到 2 m 宽里的约 80 cm
+        XCTAssertLessThan(center, 0.5)                  // 40 cm brush: paints only about 80 cm of the 2 m width
         p.breakStroke()
         for x in stride(from: 2100.0, through: 100, by: -15) { p.paint(at: Point2(x, 440)) }
         p.breakStroke()
@@ -21,7 +21,7 @@ final class CoveragePaintTests: XCTestCase {
         XCTAssertNil(p.corridorIndex(at: Point2(800, 800)))
     }
 
-    /// 同一趟里反复涂同一格只算一次；走开再回来算第二趟
+    /// Painting the same cell repeatedly in one pass counts once; leaving and coming back counts as a second pass
     func testPassCounting() {
         let p = CoveragePaint(crosses: crosses, widthCm: 2300, heightCm: 1000)
         for _ in 0..<20 { p.paint(at: Point2(1000, 500)) }
@@ -39,6 +39,6 @@ final class CoveragePaintTests: XCTestCase {
         XCTAssertTrue(q.load(p.serialized()))
         XCTAssertEqual(q.paintedCells, p.paintedCells)
         let other = CoveragePaint(crosses: crosses + crosses, widthCm: 2300, heightCm: 1000)
-        XCTAssertFalse(other.load(p.serialized()))      // 换了地图不读
+        XCTAssertFalse(other.load(p.serialized()))      // different map: not loaded
     }
 }

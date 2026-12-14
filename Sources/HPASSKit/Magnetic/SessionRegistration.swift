@@ -1,33 +1,33 @@
 import Foundation
 
-/// 多遍采集互相对齐：每遍（会话）估一个小的刚体修正（平移 + 绕起点转一点），让各遍的磁场在同一处对得上、轨迹落在可走区域里。
+/// Mutual alignment of multi-pass surveys: each pass (session) gets a small rigid correction (translation + a small rotation about the start) so the passes' fields agree at the same place and the tracks fall inside the walkable area.
 ///
-/// 为什么要有：每遍的位置只靠起点（用户点的地图位置）+ 起步朝向，实测起点点偏 0.5～1 m、朝向差 3～5° 很常见，
-/// 20 m 走廊尽头就横向偏 1～2 m。没有通道中心线（办公室这种房间地图）时没东西把它拉回来，
-/// 几遍叠在一起磁场图就糊了，再走一遍定位就沿走廊漂。
+/// Why: each pass's position relies only on the start (map position tapped by the user) + initial heading; start points 0.5–1 m off and headings 3–5° off are common in practice,
+/// which puts the end of a 20 m corridor 1–2 m off laterally. Without aisle centre lines (room maps such as offices) nothing pulls it back,
+/// several passes stacked blur the field map, and positioning on another walk drifts along the corridor.
 ///
-/// 做法（和多会话 SLAM 里的「扫描配准」同一个思路，代价换成磁场）：
-/// 1. 其余各遍（用当前修正）累积成一张平滑的磁场参考图（25 cm 格，高斯平滑）；
-/// 2. 本遍在 ±2 m、±8° 里网格搜索，代价 = 和参考图的磁场残差（|B|、Bz，先减本遍整体偏移的中位数，截断防野值）
-///    + 走出可走区域的比例 + 修正量的先验（起点误差约 0.75 m、朝向约 4°）；
-/// 3. 各遍同时更新（和会话顺序无关），每轮只往最优走一半，迭代几轮。
-/// 和别的遍重叠不够时只用「可走区域 + 先验」（把穿墙的轨迹拉回来）。
+/// Method (the same idea as "scan registration" in multi-session SLAM, with a magnetic cost):
+/// 1. the other passes (with their current corrections) accumulate into a smoothed reference field map (25 cm cells, Gaussian smoothing);
+/// 2. this pass is grid-searched within ±2 m, ±8°; cost = field residual against the reference (|B|, Bz, after subtracting the pass's median offset, truncated against outliers)
+///    + fraction outside the walkable area + a prior on the correction (start error about 0.75 m, heading about 4°);
+/// 3. all passes update at once (independent of session order), each round moving only halfway to the optimum, for a few rounds.
+/// With too little overlap with other passes, only "walkable area + prior" is used (pulling tracks that cross walls back).
 ///
-/// 只修「位置只靠起点 + 起步朝向」的遍。路上又定过位置（`Session.fixed`：起点之外还有 reanchor，
-/// 例如公开数据 ILC 每几秒一个真值路标点、App 里中途长按修正）的遍，轨迹在每个锚点处已经被钉住、分段对齐过，
-/// 误差不是一个整体的刚体偏差，整体挪只会把钉准的点挪走：这种遍不挪，只当别的遍的参考。
+/// Only passes whose position relies solely on "start + initial heading" are corrected. Passes positioned again along the way (`Session.fixed`: reanchors besides the start,
+/// e.g. public ILC data with a truth landmark every few seconds, or long-press corrections in the App) are already pinned at each anchor and aligned piecewise;
+/// their error is not one rigid offset, and moving them as a whole would move the pinned points away. Such passes stay put and only serve as reference for others.
 public struct SessionRegistration {
-    /// 一遍的刚体修正：p' = pivot + R(rot)(p − pivot) + shift
+    /// Rigid correction of one pass: p' = pivot + R(rot)(p − pivot) + shift
     public struct Rigid: Codable, Equatable {
         public var dx: Double
         public var dy: Double
         public var rotDeg: Double
         public var pivotX: Double
         public var pivotY: Double
-        /// 修正前后和别的遍的磁场残差（µT）；重叠不够时 nil
+        /// Field residual (µT) against other passes before / after correction; nil with too little overlap
         public var residualBefore: Double?
         public var residualAfter: Double?
-        /// 修正前后落在可走区域里的比例
+        /// Fraction inside the walkable area before / after correction
         public var insideBefore: Double
         public var insideAfter: Double
 
@@ -51,24 +51,24 @@ public struct SessionRegistration {
         public var maxRotDeg = 8.0
         public var rotStepDeg = 1.0
         public var cellCm = 25.0
-        /// 参考图高斯平滑（格）
+        /// Gaussian smoothing of the reference map (cells)
         public var blurCells = 1.5
-        /// 参考图在这格的（平滑后）样本权重至少这么多才算有数据
+        /// A reference cell counts as having data only with at least this much (smoothed) sample weight
         public var minRefWeight = 0.5
-        /// 本遍样本按这个间隔抽（ms）
+        /// This pass's samples are taken at this interval (ms)
         public var sampleEveryMs: Int64 = 100
-        /// 至少这么多抽出来的样本落在参考图有数据的地方，才用磁场（否则只用可走区域 + 先验）
+        /// Field terms are used only when at least this many sampled points fall where the reference has data (otherwise walkable area + prior only)
         public var minOverlap = 100
-        /// 残差截断（µT）
+        /// Residual truncation (µT)
         public var capUT = 8.0
-        /// 走出可走区域的比例的权重（µT / 100%）
+        /// Weight of the fraction outside the walkable area (µT / 100%)
         public var outsideWeight = 10.0
-        /// 先验：(平移 / priorShiftCm)² + (转角 / priorRotDeg)²，乘 priorWeight
+        /// Prior: (translation / priorShiftCm)² + (rotation / priorRotDeg)², times priorWeight
         public var priorShiftCm = 75.0
         public var priorRotDeg = 4.0
         public var priorWeight = 0.3
         public var rounds = 4
-        /// 每轮往本轮最优走多少（1 = 全走）
+        /// How far to move towards this round's optimum each round (1 = all the way)
         public var step = 0.5
         public init() {}
     }
@@ -76,13 +76,13 @@ public struct SessionRegistration {
     public struct Session {
         public var name: String
         public var samples: [(p: Point2, f: MagneticFeature, tMs: Int64)]
-        /// 固定不动（手动摆好的段，或路上定过位置的遍）：当别人的参考，自己不挪
+        /// Fixed (segments placed by hand, or passes positioned along the way): reference for others, never moved
         public var fixed: Bool
         public init(name: String, samples: [(p: Point2, f: MagneticFeature, tMs: Int64)], fixed: Bool = false) {
             self.name = name; self.samples = samples; self.fixed = fixed
         }
 
-        /// 起点之外还定过位置：start / reanchor 锚点里有两个以上不同的位置（相距 ≥ minSeparationCm）
+        /// Positioned beyond the start: start / reanchor anchors include two or more distinct positions (at least minSeparationCm apart)
         public static func isMultiplyAnchored(_ anchors: [SurveySession.Anchor], minSeparationCm: Double = 50) -> Bool {
             let pins = anchors.filter { $0.kind == "start" || $0.kind == "reanchor" }.map(\.map)
             guard let first = pins.first else { return false }
@@ -99,9 +99,9 @@ public struct SessionRegistration {
         self.widthCm = widthCm; self.heightCm = heightCm; self.walkable = walkable; self.config = config
     }
 
-    /// 每遍一个修正（和输入一一对应；没有样本的给恒等）
+    /// One correction per pass (one-to-one with the input; identity for passes without samples)
     public func solve(_ sessions: [Session]) -> [Rigid] {
-        // 抽样 + 减整体偏移（中位数）
+        // Sample + subtract the overall offset (median)
         let thin: [[(p: Point2, t: Double, v: Double)]] = sessions.map { s in
             var out: [(Point2, MagneticFeature)] = []
             var last: Int64?
@@ -113,13 +113,13 @@ public struct SessionRegistration {
         let pivots = sessions.map { $0.samples.first?.p ?? .zero }
         var cur = pivots.map { Rigid.identity(pivot: $0) }
         guard sessions.contains(where: { !$0.fixed }), sessions.count > 1 || walkable != nil else { return cur }
-        // 修正前：和别的遍（都不修正）比的残差、可走比例
+        // Before correction: residual against other passes (all uncorrected), walkable fraction
         let before: [(res: Double?, inside: Double)] = sessions.indices.map { k in
             guard !thin[k].isEmpty else { return (nil, 1) }
             return (reference(thin, cur, excluding: k).flatMap { residual(thin[k], cur[k], $0) }, inside(thin[k], cur[k]))
         }
-        // 各遍同时更新（和输入顺序无关），每轮只走一半：全走的话两遍会互相「换位置」来回振荡；
-        // 轮流更新（后面的对齐到前面挪过的）实测会让一串遍一起漂走
+        // All passes update at once (independent of input order), each round going halfway: going all the way makes two passes "swap places" and oscillate;
+        // updating in turn (later ones aligning to earlier ones already moved) was measured to make a chain of passes drift away together
         for _ in 0..<config.rounds {
             var next = cur
             for k in sessions.indices where !thin[k].isEmpty && !sessions[k].fixed {
@@ -139,7 +139,7 @@ public struct SessionRegistration {
         return cur
     }
 
-    // MARK: 参考图
+    // MARK: Reference map
 
     struct Ref {
         let nx: Int, ny: Int, cell: Double
@@ -175,7 +175,7 @@ public struct SessionRegistration {
         return Ref(nx: nx, ny: ny, cell: c, w: bw, t: mt, v: mv)
     }
 
-    /// 可分离高斯平滑
+    /// Separable Gaussian smoothing
     static func blur(_ a: [Double], _ nx: Int, _ ny: Int, _ sigma: Double) -> [Double] {
         let r = max(1, Int((3 * sigma).rounded(.up)))
         var ker = (-r...r).map { exp(-Double($0 * $0) / (2 * sigma * sigma)) }
@@ -199,9 +199,9 @@ public struct SessionRegistration {
         return out
     }
 
-    // MARK: 代价
+    // MARK: Cost
 
-    /// 和参考图的磁场残差（µT）：落在参考图有数据处的样本，先减中位偏移再截断平均。重叠不够时 nil
+    /// Field residual (µT) against the reference: samples where the reference has data, minus the median offset, truncated and averaged. nil with too little overlap
     func residual(_ s: [(p: Point2, t: Double, v: Double)], _ r: Rigid, _ ref: Ref) -> Double? {
         var dt: [Double] = [], dv: [Double] = []
         dt.reserveCapacity(s.count); dv.reserveCapacity(s.count)
@@ -225,7 +225,7 @@ public struct SessionRegistration {
 
     private func search(_ s: [(p: Point2, t: Double, v: Double)], pivot: Point2, ref: Ref?) -> Rigid {
         let id = Rigid.identity(pivot: pivot)
-        // 搜索范围里有没有哪个候选和参考图重叠够（没有就只用可走区域 + 先验）
+        // Does any candidate in the search range overlap the reference enough (if not, use walkable area + prior only)
         var useMag = false
         if let ref {
             let ns = Int((config.maxShiftCm / config.shiftStepCm).rounded())
@@ -241,7 +241,7 @@ public struct SessionRegistration {
         func cost(_ r: Rigid) -> Double? {
             var c = 0.0
             if useMag, let ref {
-                guard let e = residual(s, r, ref) else { return nil }   // 重叠不够的候选不比
+                guard let e = residual(s, r, ref) else { return nil }   // candidates with too little overlap are not compared
                 c += e
             }
             c += config.outsideWeight * (1 - inside(s, r))

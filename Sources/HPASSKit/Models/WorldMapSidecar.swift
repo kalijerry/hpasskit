@@ -1,15 +1,15 @@
 import Foundation
 
-/// 视觉特征地图（ARWorldMap）旁边的小说明：这张特征地图的 AR 坐标系怎么对应到地图坐标。
+/// Small sidecar next to a visual feature map (ARWorldMap): how the feature map's AR frame maps to map coordinates.
 ///
-/// 关键：特征地图只在「它保存时的 AR 坐标系」里有意义。房间扫描时的坐标系 + 地图里的 `arAlign` 是一对；
-/// 只有「载入了这张特征地图并且认出了房间」的会话，AR 坐标系才和它一致，这样的会话刷新出来的特征地图
-/// 才能沿用同一个 `arAlign`。没认出房间的会话坐标系是另一套，它存的特征地图不能顶替。
-/// 云端融合只收 `arAlign` 和地图 JSON 里的 `arAlign` 等价的特征地图（见 tools/cloud_build_lib.py，规则与这里一致）。
+/// Key point: a feature map only makes sense in the AR frame it was saved in. The room-scan frame and the map's `arAlign` belong together;
+/// only a session that loaded this feature map and recognised the room shares that AR frame, so only feature maps refreshed by such sessions
+/// can keep the same `arAlign`. A session that did not recognise the room has a different frame, and its feature map cannot replace it.
+/// Cloud fusion only accepts feature maps whose `arAlign` is equivalent to the `arAlign` in the map JSON (same rule in the cloud build tool).
 ///
-/// `frameId`：地图基准 AR 坐标系的身份（扫描段注册表 `ScanRegistry.frameId`，也写在 map.json 里）。
-/// 两边都有 frameId 时只比它——地图原点平移（`MapFrameShift`）后 arAlign 的 pRef 变了，但特征地图仍属于同一个
-/// AR 坐标系，照样能用；任何一边没有 frameId 时沿用 arAlign 等价（2 cm）。`version` 保持 1（云端只认 1）。
+/// `frameId`: identity of the map's reference AR frame (scan registry `ScanRegistry.frameId`, also written in map.json).
+/// When both sides have a frameId only that is compared: after a map origin shift (`MapFrameShift`) the pRef of arAlign changes, but the feature map still belongs
+/// to the same AR frame and remains usable; when either side has no frameId, fall back to arAlign equivalence (2 cm). `version` stays 1 (the cloud only accepts 1).
 public struct WorldMapSidecar: Codable, Equatable {
     public struct Align: Codable, Equatable {
         public var phi: Double
@@ -29,18 +29,18 @@ public struct WorldMapSidecar: Codable, Equatable {
     public static let fileName = "worldmap.json"
 
     public var version: Int = 1
-    /// 生成时间（Unix 毫秒）
+    /// Creation time (Unix ms)
     public var createdMs: Int64
-    /// scan = 房间扫描时存的；refreshed = 认出房间后的会话刷新的；stored = 本机已有的原样带上；cloud = 云端包里的；
-    /// scan-append = 接着扫（认出已扫区域后扫新房间）结束时取的、覆盖更大的那份
+    /// scan = saved during the room scan; refreshed = refreshed by a session that recognised the room; stored = the phone's existing one passed along; cloud = from the cloud package;
+    /// scan-append = taken at the end of a continued scan (new rooms after recognising the scanned area), covering more
     public var source: String
     public var mapId: String?
     public var arAlign: Align
-    /// 特征地图文件大小（字节）
+    /// Feature map file size (bytes)
     public var bytes: Int?
-    /// 本机用：这份特征地图是否已经随会话传到后台（nil 当作没传）
+    /// Phone-side: whether this feature map has already been uploaded with a session (nil = not uploaded)
     public var uploaded: Bool?
-    /// 基准 AR 坐标系的身份（见上）；老旁注没有
+    /// Identity of the reference AR frame (see above); missing in old sidecars
     public var frameId: String?
 
     public init(createdMs: Int64, source: String, mapId: String?, arAlign: MapARTransform, bytes: Int? = nil, uploaded: Bool? = nil,
@@ -49,7 +49,7 @@ public struct WorldMapSidecar: Codable, Equatable {
         self.arAlign = Align(arAlign); self.bytes = bytes; self.uploaded = uploaded; self.frameId = frameId
     }
 
-    /// 地图原点平移（地图坐标整体 + offset）之后的旁注：pRef 跟着平移，frameId 不变
+    /// Sidecar after a map origin shift (all map coordinates + offset): pRef shifts along, frameId stays
     public func shifted(by offset: Point2) -> WorldMapSidecar {
         var s = self
         s.arAlign = Align(arAlign.transform.translated(by: offset))
@@ -64,55 +64,55 @@ public struct WorldMapSidecar: Codable, Equatable {
 
     public static func decode(_ d: Data) -> WorldMapSidecar? { try? JSONDecoder().decode(WorldMapSidecar.self, from: d) }
 
-    /// 这份特征地图能不能用在 `mapAlign` 这张地图上：两个变换把 AR 平面上几个点映到地图上的位置一致（容差 cm）。
-    /// 不直接比 pRef / aRef，因为同一个映射可以有不同的锚点写法。
+    /// Whether this feature map can be used with the map `mapAlign`: both transforms map a few AR-plane points to the same map positions (tolerance in cm).
+    /// pRef / aRef are not compared directly, because the same mapping can be written with different anchors.
     public func isCompatible(with mapAlign: MapARTransform, tolCm: Double = 2) -> Bool {
         WorldMapSidecar.equivalent(arAlign.transform, mapAlign, tolCm: tolCm)
     }
 
-    /// 带 frameId 的兼容规则：两边都有 frameId → 相等即兼容；否则退回 arAlign 等价。
+    /// Compatibility with frameId: both have one → compatible if equal; otherwise fall back to arAlign equivalence.
     public func isCompatible(with mapAlign: MapARTransform, frameId mapFrameId: String?, tolCm: Double = 2) -> Bool {
         if let a = frameId, !a.isEmpty, let b = mapFrameId, !b.isEmpty { return a == b }
         return isCompatible(with: mapAlign, tolCm: tolCm)
     }
 
     public static func equivalent(_ a: MapARTransform, _ b: MapARTransform, tolCm: Double = 2) -> Bool {
-        // 原点和相距 10 m 的两点：位置、旋转都对得上才算等价
+        // The origin and two points 10 m away: equivalent only if position and rotation both agree
         for p in [Point2(0, 0), Point2(1000, 0), Point2(0, 1000)] where a.toMap(p).distance(to: b.toMap(p)) > tolCm { return false }
         return true
     }
 }
 
-/// 会话结束时要不要把当前的视觉特征地图存下来（刷新本机的 + 随会话上传），以及大小限制。
+/// Whether to save the current visual feature map at the end of a session (refresh the phone's copy + upload with the session), and size limits.
 public enum WorldMapPolicy {
-    /// 超过这个大小在报告里警告
+    /// Warn in the report above this size
     public static let warnBytes = 8 * 1024 * 1024
-    /// 超过这个大小不收（不刷新、不打进包）
+    /// Reject above this size (no refresh, not packed)
     public static let maxBytes = 15 * 1024 * 1024
-    /// 会话至少这么久（秒）才刷新：太短的覆盖没增加，还白占上传流量
+    /// Refresh only after a session of at least this long (s): short sessions add no coverage and waste upload traffic
     public static let minSessionSec = 30.0
-    /// 等「认出房间」（视觉重定位）最多多少秒，超时放弃特征地图、按普通跟踪继续（扫描页进入「先扫、后对齐」）
+    /// Wait at most this long (s) to recognise the room (visual relocalization); on timeout give up the feature map and continue with normal tracking (the scan page switches to "scan first, align later")
     public static let relocalizeTimeoutSec = 45.0
-    /// 相机落在地图外这么远（cm）以上，认为认错了
+    /// A camera this far (cm) or more outside the map means the room was misrecognised
     public static let insideMarginCm = 300.0
 
     public struct Input {
         public var isRoom: Bool
         public var hasAlign: Bool
-        /// 本机有这张地图的特征地图
+        /// The phone has a feature map for this map
         public var hasStored: Bool
-        /// 这次会话启动时载入了它
+        /// This session loaded it at start
         public var loadedStored: Bool
-        /// 这次会话认出过房间（ARKit 从「重定位中」变成正常）
+        /// This session recognised the room (ARKit went from relocalizing to normal)
         public var relocalized: Bool
-        /// 此刻跟踪正常
+        /// Tracking is normal right now
         public var trackingNormal: Bool
-        /// ARKit 的建图状态够不够（mapped / extending）
+        /// Whether ARKit's mapping status is sufficient (mapped / extending)
         public var mappedEnough: Bool
-        /// 此刻相机换到地图坐标后在地图范围内
+        /// The camera, in map coordinates, is inside the map right now
         public var insideMap: Bool
         public var durationSec: Double
-        /// 本机这份特征地图已经传到后台了
+        /// The phone's feature map has already been uploaded
         public var storedUploaded: Bool
 
         public init(isRoom: Bool, hasAlign: Bool, hasStored: Bool, loadedStored: Bool, relocalized: Bool,
@@ -124,36 +124,36 @@ public enum WorldMapPolicy {
     }
 
     public enum Decision: Equatable {
-        /// 取当前特征地图，替换本机的并随会话上传
+        /// Take the current feature map, replace the phone's copy and upload it with the session
         case refresh
-        /// 不刷新，但本机这份还没传过：原样放进会话目录上传一次
+        /// No refresh, but the phone's copy has never been uploaded: put it unchanged into the session folder to upload once
         case uploadStored(reason: String)
         case skip(reason: String)
     }
 
     public static func decide(_ i: Input) -> Decision {
-        guard i.isRoom else { return .skip(reason: "不是房间地图") }
-        guard i.hasAlign else { return .skip(reason: "地图没有 AR 对齐信息") }
-        guard i.hasStored else { return .skip(reason: "本机没有视觉特征地图") }
+        guard i.isRoom else { return .skip(reason: L("worldMap.notRoom", "Not a room map")) }
+        guard i.hasAlign else { return .skip(reason: L("worldMap.noAlign", "Map has no AR alignment")) }
+        guard i.hasStored else { return .skip(reason: L("worldMap.noStored", "No visual feature map on this phone")) }
         func fallback(_ why: String) -> Decision {
             i.storedUploaded ? .skip(reason: why) : .uploadStored(reason: why)
         }
-        guard i.loadedStored else { return fallback("这次没载入视觉特征地图") }
-        guard i.relocalized else { return fallback("没认出房间（AR 坐标系和特征地图不是同一个），不刷新") }
-        guard i.durationSec >= minSessionSec else { return fallback("会话太短（\(Int(i.durationSec)) 秒）") }
-        guard i.trackingNormal else { return fallback("结束时 ARKit 跟踪不正常") }
-        guard i.mappedEnough else { return fallback("ARKit 特征点还不够（建图状态不足）") }
-        guard i.insideMap else { return fallback("结束时相机位置落在地图外，可能认错了") }
+        guard i.loadedStored else { return fallback(L("worldMap.notLoaded", "The visual feature map was not loaded this time")) }
+        guard i.relocalized else { return fallback(L("worldMap.notRelocalized", "Room not recognised (AR frame differs from the feature map); not refreshing")) }
+        guard i.durationSec >= minSessionSec else { return fallback(L("worldMap.tooShort", "Session too short ({0} s)", Int(i.durationSec))) }
+        guard i.trackingNormal else { return fallback(L("worldMap.trackingAbnormal", "ARKit tracking not normal at the end")) }
+        guard i.mappedEnough else { return fallback(L("worldMap.notMapped", "Not enough ARKit feature points (mapping status insufficient)")) }
+        guard i.insideMap else { return fallback(L("worldMap.outsideMap", "Camera ended outside the map; the room may have been misrecognised")) }
         return .refresh
     }
 
-    /// 相机的地图坐标在地图范围（加边距）内
+    /// The camera's map coordinates are inside the map bounds (plus margin)
     public static func isInside(_ p: Point2, widthCm: Double, heightCm: Double, marginCm: Double = insideMarginCm) -> Bool {
         p.x >= -marginCm && p.y >= -marginCm && p.x <= widthCm + marginCm && p.y <= heightCm + marginCm
     }
 
-    /// 大小检查：nil = 可以用；否则是不能用的原因
+    /// Size check: nil = usable; otherwise the reason it is not
     public static func sizeProblem(_ bytes: Int) -> String? {
-        bytes > maxBytes ? String(format: "太大（%.1f MB，上限 %d MB）", Double(bytes) / 1_048_576, maxBytes / 1024 / 1024) : nil
+        bytes > maxBytes ? L("worldMap.tooLarge", "Too large ({0} MB, limit {1} MB)", String(format: "%.1f", Double(bytes) / 1_048_576), maxBytes / 1024 / 1024) : nil
     }
 }

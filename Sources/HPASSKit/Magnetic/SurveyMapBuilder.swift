@@ -1,6 +1,6 @@
 import Foundation
 
-/// 一次「建图采集」会话的数据（App 里从会话目录的 csv 读出来）。
+/// Data of one survey session (read by the app from the CSVs in the session folder).
 public struct SurveySession {
     public struct Pose {
         public struct CameraRotation {
@@ -18,7 +18,7 @@ public struct SurveySession {
         }
 
         public var tMs: Int64
-        /// ARKit 平面坐标 (x, z)，cm
+        /// ARKit horizontal-plane coordinates (x, z), cm
         public var a: Point2
         public var normal: Bool
         public var cameraRotation: CameraRotation?
@@ -35,7 +35,7 @@ public struct SurveySession {
 
     public struct Anchor {
         public var tMs: Int64
-        /// start / reanchor 是真值；heading / end 不是；align 的 heading 字段是 ARKit → 地图的旋转 φ（自动起点写的）
+        /// start / reanchor are ground truth; heading / end are not; for align, the heading field is the ARKit → map rotation φ (written by the automatic start)
         public var kind: String
         public var map: Point2
         public var ar: Point2
@@ -49,21 +49,21 @@ public struct SurveySession {
 
     public var name: String
     public var imu: [IMUSample]
-    /// 原始磁力计（µT，设备坐标系，未去偏置）。没有时用 imu 里的校准磁场。
+    /// Raw magnetometer (µT, device frame, bias not removed). Falls back to the calibrated field in imu when missing.
     public var raw: [(tMs: Int64, v: (Double, Double, Double))]
     public var poses: [Pose]
     public var anchors: [Anchor]
-    /// 采集时质量打分判为差的时段（毫秒，含前后扩展，见 CollectionQualityMonitor / quality.json）：这些时刻的样本不用
+    /// Periods judged poor by live quality scoring (ms, including the extension on each side; see CollectionQualityMonitor / quality.json): samples there are not used
     public var qualityDrops: [ClosedRange<Int64>] = []
-    /// App 自己标定的磁力计硬铁偏置（µT，设备系；画 8 字校准 / 存档，见 `SurveySessionLoader.appBias`）。
-    /// 有就用它去偏置，不用「原始 − iOS 校准」的中位数：iOS 校准在店里会漂几十 µT（门店 A 2026-11-25：
-    /// 一次会话里 z 在 −379～−619 之间晃，中位数和画 8 字的差 36 µT，同一条通道一去一回 |B| 差 15 µT）
+    /// Magnetometer hard-iron bias calibrated by the app (µT, device frame; figure-8 calibration / saved, see `SurveySessionLoader.appBias`).
+    /// Used when present instead of the median of "raw − iOS calibrated": iOS calibration drifts by tens of µT in stores (test store A, 2026-11-25:
+    /// within one session z swung between −379 and −619, the median differed from the figure-8 value by 36 µT, and |B| differed by 15 µT between the two directions of one aisle)
     public var appBias: (Double, Double, Double)?
     /// Opaque, map-scoped installation identity. A missing identity limits fitting to this session.
     public var magneticCalibrationDevice: String?
     var samePlaceBias: (Double, Double, Double)?
 
-    /// 这个时刻采集时被判为质量差
+    /// This moment was judged poor during collection
     public func qualityDropped(_ t: Int64) -> Bool { qualityDrops.contains { $0.contains(t) } }
 
     public init(name: String, imu: [IMUSample], raw: [(tMs: Int64, v: (Double, Double, Double))],
@@ -72,61 +72,61 @@ public struct SurveySession {
     }
 }
 
-/// 一次会话的建图结果说明。
+/// Map-building report of one session.
 public struct SurveySessionReport {
     public var name: String
     public var samplesUsed = 0
     public var dropped: [String: Int] = [:]
     public var magSource = "calibrated"
     public var bias: (Double, Double, Double)?
-    /// 轨迹离最近通道中心线的距离中位数（cm）：自动贴通道之前 / 之后
+    /// Median distance of the track from the nearest aisle centre line (cm): before / after automatic aisle snapping
     public var corridorResidualBefore: Double?
     public var corridorResidualAfter: Double?
     public var warnings: [String] = []
-    /// 对齐后的轨迹（地图坐标，约 10 Hz），给界面画、给回放当真值
+    /// Aligned track (map coordinates, about 10 Hz), for drawing and as replay ground truth
     public var track: [(tMs: Int64, p: Point2)] = []
-    /// 和已有数据对齐时减掉的整体偏移（µT）；没对齐（第一个会话或共同格子不够）为 nil
+    /// Overall offset removed when aligning with existing data (µT); nil when not aligned (first session or too few common cells)
     public var offsetUT: MagneticFeature?
-    /// prepare 返回的每个样本的时间（和样本一一对应）
+    /// Time of each sample returned by prepare (one to one with the samples)
     public var sampleTimes: [Int64] = []
     /// ARKit horizontal world to map rotation at the exported sample times, before external rigid edits.
     public var sampleVectorFrames: [Int64: Double] = [:]
 }
 
-/// 在手机上把建图采集会话变成磁场图（与 tools/magmap.py 同一套算法，另加「自动贴通道」）。
+/// Turns survey sessions into a magnetic map on the phone (same algorithm as the offline map builder, plus automatic aisle snapping).
 ///
-/// 1. 锚点分段对齐：ARKit 轨迹 → 地图坐标（起点 + 朝向必需，途中的长按修正可选）；
-/// 2. 自动贴通道：按 10 m 一段，估一个小的旋转 + 平移，让轨迹贴到最近的通道中心线上（通道在地图里是准的），
-///    吸收 ARKit 的累积漂移和朝向误差。所以途中不修正也能建图；
-/// 3. 磁场用「原始磁力计 − 会话偏置中位数」，不受 iOS 重新校准影响；
-/// 4. 丢掉跟踪受限、站着不动的样本，累积进网格。
-/// 非线程安全，放在后台队列里一次性用。
+/// 1. Anchor-segmented alignment: ARKit track → map coordinates (start + heading required, long-press corrections along the way optional);
+/// 2. Automatic aisle snapping: per 10 m segment, estimate a small rotation + translation that pulls the track onto the nearest aisle centre line (aisles are accurate in the map),
+///    absorbing ARKit's accumulated drift and heading error. So a map can be built without corrections along the way;
+/// 3. The field is "raw magnetometer − session median bias", unaffected by iOS recalibration;
+/// 4. Samples with limited tracking or while standing still are dropped; the rest accumulate into the grid.
+/// Not thread-safe; use once on a background queue.
 public final class SurveyMapBuilder {
     public let field: MagneticFieldBuilder
     public let crosses: [CrossSegment]
 
-    /// 最后一个真值锚点之后最多信任多长路程（cm）。有自动贴通道时可以放得比较大。
+    /// How much path (cm) to trust after the last ground-truth anchor. Can be fairly large with automatic aisle snapping.
     public var tailMaxCm: Double = 15_000
     public var minSpeedCmS: Double = 30
-    /// 自动贴通道：每段长度（cm）、只用离通道这么近的轨迹点（cm）
+    /// Automatic aisle snapping: segment length (cm), and only track points this close to an aisle (cm)
     public var snapWindowCm: Double = 1000
     public var snapMaxDistCm: Double = 200
     public var snapEnabled = true
-    /// 新会话加进已有数据前，先对齐整体偏移（见 add 第 5 步）
+    /// Align the overall offset before adding a new session to existing data (see step 5 of add)
     public var alignSessionOffset = true
-    /// 至少要这么多共同格子（各自 ≥ 5 个样本）才对齐
+    /// Align only with at least this many common cells (each with ≥ 5 samples)
     public var minCommonCells = 20
-    /// 贴通道时，离中心线 半宽 − 这个（cm）以内都算在通道里，不往正中拉
+    /// When snapping, points within (half width − this) cm of the centre line count as inside the aisle and are not pulled to the middle
     public var snapBandMarginCm = 30.0
-    /// 贴通道之前先按时间顺序跑一遍在线贴通道（和采集时手机上一样）。
-    /// 分段贴通道每 10 m 独立估、平移有上限，修不了长直路上累积的朝向误差：
-    /// 实测 124 m 主通道，朝向差 5°，末端横向偏 11 m、磁场数据画到了货架里，定位就乱飘。
-    /// 先按顺序累积修正朝向，再分段细调，就一直在通道里（合成真值，漂移 10°/分钟、不长按：P90 133 → 59 cm）。
+    /// Before snapping, run online aisle snapping in time order (as on the phone during collection).
+    /// Segment snapping estimates every 10 m independently with a capped translation and cannot fix heading error accumulated on long straight aisles:
+    /// measured on a 124 m main aisle, a 5° heading error put the end 11 m sideways, the field was drawn into the shelves, and positioning wandered.
+    /// Correcting the heading cumulatively in order first, then refining per segment, keeps it in the aisle (synthetic truth, drift 10°/min, no long-press: P90 133 → 59 cm).
     public var lockEnabled = true
     public var lockLateralGain = 0.3
-    /// 只用这些时刻的样本（云端质量筛选用；nil = 都用）
+    /// Use only samples at these times (for cloud quality screening; nil = all)
     public var sampleFilter: ((Int64) -> Bool)?
-    /// 标签锚定的轨迹修正（时间 → 平移，见 TagTrajectoryCorrector）：贴完通道后加上，再贴一次通道
+    /// Tag-anchored track correction (time → translation, see TagTrajectoryCorrector): applied after snapping, then snapped again
     public var correction: ((Int64) -> Point2)?
     public var includeVectorFrames = false
 
@@ -135,7 +135,7 @@ public final class SurveyMapBuilder {
         self.crosses = crosses
     }
 
-    /// 增量建图：接着已有的统计往上加
+    /// Incremental map building: add to the existing statistics
     public init(field: MagneticFieldBuilder, crosses: [CrossSegment]) {
         self.field = field
         self.crosses = crosses
@@ -143,7 +143,7 @@ public final class SurveyMapBuilder {
 
     public func build() -> MagneticFieldMap { field.build() }
 
-    /// 本会话和已有数据的整体偏移：共同格子里各特征「本会话均值 − 已有均值」的中位。共同格子不够时 nil。
+    /// Overall offset of this session against existing data: median over common cells of "this session's mean − existing mean" per feature. nil with too few common cells.
     private func sessionOffset(_ samples: [(Point2, MagneticFeature)]) -> MagneticFeature? {
         let tmp = MagneticFieldBuilder(widthCm: field.widthCm, heightCm: field.heightCm, cellCm: field.cellCm)
         for (p, f) in samples { _ = tmp.add(position: p, feature: f) }
@@ -157,17 +157,17 @@ public final class SurveyMapBuilder {
         return MagneticFeature(total: med(d[0]), vertical: med(d[1]), horizontal: med(d[2]))
     }
 
-    // MARK: - 一次会话
+    // MARK: - One session
 
     @discardableResult
-    /// 一个会话：对齐、贴通道、算磁场特征，返回带位置的样本（不累积）。多会话云端融合先把所有会话都算出来，
-    /// 统一解出各会话的偏移再累积（见 MultiSessionFusion）。
+    /// One session: align, snap to aisles, compute field features, and return positioned samples (not accumulated). Multi-session cloud fusion computes all sessions first,
+    /// solves every session's offset jointly, then accumulates (see MultiSessionFusion).
     public func prepare(_ s: SurveySession) -> (SurveySessionReport, [(Point2, MagneticFeature)]) {
         var rep = SurveySessionReport(name: s.name)
         guard var mapped = mappedTrajectory(s, report: &rep) else { return (rep, []) }
-        guard mapped.count > 10 else { rep.warnings.append("对齐后没有可用的轨迹"); return (rep, []) }
+        guard mapped.count > 10 else { rep.warnings.append(L("survey.noAlignedTrack", "No usable track after alignment")); return (rep, []) }
 
-        // 2. 自动贴通道
+        // 2. Automatic aisle snapping
         if snapEnabled && !crosses.isEmpty {
             let before = mapped.compactMap { $0.ok ? nearestCorridor($0.p)?.dist : nil }
             rep.corridorResidualBefore = median(before)
@@ -183,20 +183,20 @@ public final class SurveyMapBuilder {
         var lastT: Int64?
         for m in mapped where m.ok && (lastT == nil || m.t - lastT! >= 100) { rep.track.append((m.t, m.p)); lastT = m.t }
 
-        // 3. 磁场特征
+        // 3. Field features
         let feats = features(s, &rep)
 
-        // 4. 按时间插值位置，过滤后累积
+        // 4. Interpolate positions by time, filter, accumulate
         var samples: [(Point2, MagneticFeature)] = []
         for (t, f) in feats {
-            guard let at = poseAt(t, in: mapped) else { rep.dropped["不在对齐范围内", default: 0] += 1; continue }
-            guard at.ok else { rep.dropped["ARKit 跟踪受限", default: 0] += 1; continue }
+            guard let at = poseAt(t, in: mapped) else { rep.dropped["outside aligned range", default: 0] += 1; continue }
+            guard at.ok else { rep.dropped["ARKit tracking limited", default: 0] += 1; continue }
             guard let before = poseAt(t - 500, in: mapped), at.p.distance(to: before.p) / 0.5 >= minSpeedCmS else {
-                rep.dropped["站着不动", default: 0] += 1
+                rep.dropped["standing still", default: 0] += 1
                 continue
             }
-            if s.qualityDropped(t) { rep.dropped["采集时质量差丢掉", default: 0] += 1; continue }
-            if let keep = sampleFilter, !keep(t) { rep.dropped["质量筛选丢掉", default: 0] += 1; continue }
+            if s.qualityDropped(t) { rep.dropped["poor during collection", default: 0] += 1; continue }
+            if let keep = sampleFilter, !keep(t) { rep.dropped["quality screening", default: 0] += 1; continue }
             samples.append((at.p, f))
             rep.sampleTimes.append(t)
             if includeVectorFrames, let yaw = at.yaw { rep.sampleVectorFrames[t] = yaw }
@@ -218,13 +218,13 @@ public final class SurveyMapBuilder {
     private func mappedTrajectory(_ session: SurveySession, report: inout SurveySessionReport,
                                   forCalibration: Bool = false) -> [MappedPose]? {
         let poses = session.poses.sorted { $0.tMs < $1.tMs }
-        guard poses.count > 30 else { report.warnings.append("ARKit 位姿太少"); return nil }
+        guard poses.count > 30 else { report.warnings.append(L("survey.fewPoses", "Too few ARKit poses")); return nil }
         var anchors = session.anchors.sorted { $0.tMs < $1.tMs }
         if forCalibration {
             let inferred = anchors.filter { $0.kind == "align" }
             anchors = anchors.filter { a in
-                guard a.kind != "align", !a.note.contains("罗盘"), !a.note.contains("自动起点"),
-                      !a.note.contains("视觉重定位") else { return false }
+                guard a.kind != "align", !a.note.contains(LegacyAppText.compassNote), !a.note.contains(LegacyAppText.autoStartNote),
+                      !a.note.contains(LegacyAppText.visualRelocNote) else { return false }
                 // Historical rows can omit the notes distinguishing auto alignment from a measured start.
                 return !inferred.contains { b in
                     abs(Double(a.tMs) - Double(b.tMs)) <= 250 && a.ar.distance(to: b.ar) < 10 && a.map.distance(to: b.map) < 10
@@ -320,20 +320,20 @@ public final class SurveyMapBuilder {
     public func add(_ s: SurveySession) -> SurveySessionReport {
         var (rep, samples) = prepare(s)
         guard !samples.isEmpty else { return rep }
-        // 5. 会话整体偏移对齐：实测两次采集同一处整体能差 10～16 µT（磁力计偏置每次估得不一样），
-        //    直接平均会把地图糊掉。和已有数据有足够多共同格子时，减去「本会话 − 已有」的中位差再累积。
+        // 5. Align the session's overall offset: two surveys of the same place measured 10–16 µT apart overall (the magnetometer bias is estimated differently each time);
+        //    plain averaging would blur the map. With enough common cells, subtract the median "this session − existing" difference before accumulating.
         if alignSessionOffset, let off = sessionOffset(samples) {
             rep.offsetUT = off
             samples = samples.map { ($0.0, $0.1 - off) }
             if abs(off.total) > 3 || abs(off.vertical) > 3 || abs(off.horizontal) > 3 {
-                rep.warnings.append(String(format: "这次整体比已有数据偏 |B| %+.1f、Bz %+.1f、Bh %+.1f µT，已对齐", off.total, off.vertical, off.horizontal))
+                rep.warnings.append(L("survey.offsetAligned", "This session was offset from existing data by |B| {0}, Bz {1}, Bh {2} µT; aligned", String(format: "%+.1f", off.total), String(format: "%+.1f", off.vertical), String(format: "%+.1f", off.horizontal)))
             }
         }
         for (p, f) in samples where field.add(position: p, feature: f) { rep.samplesUsed += 1 }
         return rep
     }
 
-    // MARK: 锚点分段（与 magmap.py 相同）
+    // MARK: Anchor segments (same as the offline map builder)
 
     private struct Segment {
         var t0: Int64, t1: Int64
@@ -355,10 +355,10 @@ public final class SurveyMapBuilder {
     private func segments(_ anchors: [SurveySession.Anchor], _ poses: [SurveySession.Pose],
                           _ rep: inout SurveySessionReport) -> [Segment] {
         let truth = anchors.filter { $0.kind == "start" || $0.kind == "reanchor" }
-        guard !truth.isEmpty else { rep.warnings.append("没有起点锚点（长按定点）"); return [] }
-        // 首段旋转：设朝向锚点 + 之后走出 1.5 m 的方向
+        guard !truth.isEmpty else { rep.warnings.append(L("survey.noStartAnchor", "No start anchor (long-press to set a point)")); return [] }
+        // First segment rotation: heading anchor + direction of the first 1.5 m walked
         var phiPrev: Double?
-        // 自动起点（地磁定位）直接给出 ARKit → 地图的旋转
+        // Automatic start (magnetic positioning) gives the ARKit → map rotation directly
         if let al = anchors.first(where: { $0.kind == "align" && $0.heading != nil }) { phiPrev = al.heading }
         for h in anchors where phiPrev == nil && h.kind == "heading" && h.heading != nil {
             guard let i0 = poses.firstIndex(where: { $0.tMs >= h.tMs }) else { continue }
@@ -381,20 +381,20 @@ public final class SurveyMapBuilder {
                     if scale >= 0.9 && scale <= 1.1 {
                         phi = atan2(dm.y, dm.x) - atan2(da.y, da.x)
                     } else {
-                        rep.warnings.append("锚点间距与 ARKit 位移之比 \(String(format: "%.2f", scale)) 超出范围，这一段的旋转沿用上一段")
+                        rep.warnings.append(L("survey.badAnchorScale", "Ratio of anchor spacing to ARKit displacement {0} out of range; this segment keeps the previous rotation", String(format: "%.2f", scale)))
                     }
                 }
-                guard let ph = phi else { rep.warnings.append("缺少朝向，无法对齐第一段"); continue }
+                guard let ph = phi else { rep.warnings.append(L("survey.noHeadingFirst", "No heading; cannot align the first segment")); continue }
                 let c = cos(ph), s = sin(ph)
                 let end = Point2(da.x * c - da.y * s, da.x * s + da.y * c)
                 out.append(Segment(t0: a.tMs, t1: n.tMs, p: a.map, a: a.ar, phi: ph, resid: dm - end, tail: false))
                 phiPrev = ph
             } else {
-                guard let ph = phiPrev else { rep.warnings.append("缺少朝向（设朝向后要直走 1.5 m）"); continue }
+                guard let ph = phiPrev else { rep.warnings.append(L("survey.noHeading", "No heading (walk straight 1.5 m after setting the heading)")); continue }
                 out.append(Segment(t0: a.tMs, t1: poses.last!.tMs, p: a.map, a: a.ar, phi: ph, resid: .zero, tail: true))
             }
         }
-        // 尾段从哪个路程开始算
+        // Path position where the tail segment starts
         if let lastIdx = out.indices.last, out[lastIdx].tail {
             var cum = 0.0
             for i in 1..<poses.count {
@@ -406,19 +406,19 @@ public final class SurveyMapBuilder {
         return out
     }
 
-    // MARK: 自动贴通道
+    // MARK: Automatic aisle snapping
 
-    /// 按时间顺序用 CorridorLock 修正轨迹：累积一个刚体变换，每次修正绕当前点转一点、平移一点。
+    /// Correct the track in time order with CorridorLock: accumulate one rigid transform; each correction rotates a little about the current point and translates a little.
     private func lockToCorridors(_ mapped: inout [MappedPose]) {
         let lock = CorridorLock(crosses: crosses)
         lock.lateralGain = lockLateralGain
-        var th = 0.0, tr = Point2.zero          // 当前变换：p' = R(th) p + tr
+        var th = 0.0, tr = Point2.zero          // current transform: p' = R(th) p + tr
         for i in mapped.indices {
             let p0 = mapped[i].p
             var p = Point2(p0.x * cos(th) - p0.y * sin(th) + tr.x, p0.x * sin(th) + p0.y * cos(th) + tr.y)
             if mapped[i].ok {
                 if let fix = lock.update(p) {
-                    // 新变换 = 绕 p 转 dPhi，再平移 shift
+                    // New transform = rotate dPhi about p, then translate by shift
                     let c = cos(fix.dPhi), s = sin(fix.dPhi)
                     func f(_ q: Point2) -> Point2 { let r = q - p; return Point2(p.x + r.x * c - r.y * s, p.y + r.x * s + r.y * c) + fix.shift }
                     let newTr = f(tr)
@@ -434,8 +434,8 @@ public final class SurveyMapBuilder {
         }
     }
 
-    /// 最近的通道中心线。给了行进方向 `along`（单位向量）时，只考虑和它方向差不多（25° 以内）的通道：
-    /// 沿主通道走的时候不会被一路横穿过去的货架通道吸过去。
+    /// Nearest aisle centre line. Given a walking direction `along` (unit vector), only aisles within 25° of it are considered:
+    /// walking along a main aisle is not pulled into the shelf aisles it crosses.
     private func nearestCorridor(_ p: Point2, along: Point2? = nil) -> (dist: Double, foot: Point2, normal: Point2, half: Double)? {
         var best: (Double, Point2, Point2, Double)?
         for c in crosses {
@@ -454,13 +454,13 @@ public final class SurveyMapBuilder {
         return best.map { ($0.0, $0.1, $0.2, $0.3) }
     }
 
-    /// 按路程分段，每段估一个小的 (旋转 θ, 平移 tx, ty)，最小化轨迹点到通道中心线的垂直距离；
-    /// 段与段之间按路程线性插值，避免接缝处跳变。沿通道方向的平移看不出来，靠正则项保持不动。
+    /// Per path segment, estimate a small (rotation θ, translation tx, ty) minimising the perpendicular distance of track points to aisle centre lines;
+    /// interpolate linearly by path between segments to avoid jumps at seams. Translation along the aisle is unobservable and held by regularisation.
     private func snapToCorridors(_ mapped: inout [MappedPose]) {
         guard let first = mapped.first, let last = mapped.last else { return }
         let total = last.path - first.path
         let nWin = max(Int((total / snapWindowCm).rounded(.up)), 1)
-        // 每个点的行进方向（前后各 1 m）；拐弯、原地转的点没有方向，不参与贴通道
+        // Walking direction of each point (1 m either side); points at turns or turning on the spot have no direction and are not snapped
         var dirs = [Point2?](repeating: nil, count: mapped.count)
         var lo = 0, hi = 0
         for i in mapped.indices {
@@ -478,9 +478,9 @@ public final class SurveyMapBuilder {
             let pivot = idx.reduce(Point2.zero) { $0 + mapped[$1].p } * (1 / Double(idx.count))
             var theta = 0.0, tr = Point2.zero
             for _ in 0..<6 {
-                // 正规方程 A x = b，x = (θ, tx, ty)
+                // Normal equations A x = b, x = (θ, tx, ty)
                 var A = [[Double]](repeating: [0, 0, 0], count: 3), b = [0.0, 0, 0]
-                let lam = [2e5, 0.05, 0.05]               // 正则：旋转很少、平移适度
+                let lam = [2e5, 0.05, 0.05]               // regularisation: very little rotation, moderate translation
                 for k in 0..<3 { A[k][k] += lam[k] }
                 for i in idx {
                     let p0 = mapped[i].p
@@ -489,7 +489,7 @@ public final class SurveyMapBuilder {
                     let p = Point2(pivot.x + rel.x * c - rel.y * s + tr.x, pivot.y + rel.x * s + rel.y * c + tr.y)
                     guard let u = dirs[i], let nc = nearestCorridor(p, along: u), nc.dist <= snapMaxDistCm else { continue }
                     let n = nc.normal
-                    // 残差：人不一定走正中，通道里（离中心线 半宽 − snapBandMarginCm 以内）不算误差，出界的部分才算
+                    // Residual: people do not walk the exact middle; within (half width − snapBandMarginCm) of the centre line costs nothing, only the part outside counts
                     var e = n.dot(p - nc.foot)
                     let band = max(nc.half - snapBandMarginCm, 0)
                     guard abs(e) > band else { continue }
@@ -503,7 +503,7 @@ public final class SurveyMapBuilder {
                 theta += dx[0]; tr = tr + Point2(dx[1], dx[2])
                 if abs(dx[0]) < 1e-5 && abs(dx[1]) < 0.1 && abs(dx[2]) < 0.1 { break }
             }
-            // 太大的修正不可信（可能贴错了通道），截断
+            // Too large a correction is untrustworthy (maybe the wrong aisle); clip it
             theta = min(max(theta, -0.17), 0.17)
             if tr.length > 250 { tr = tr * (250 / tr.length) }
             corr.append(((lo + hi) / 2, theta, tr, pivot))
@@ -511,7 +511,7 @@ public final class SurveyMapBuilder {
         guard !corr.isEmpty else { return }
         for i in mapped.indices {
             let s = mapped[i].path
-            // 找相邻两段的修正，按路程插值（作用到「点相对各自段中心」的结果上）
+            // Interpolate the corrections of the two neighbouring segments by path (applied to each point relative to its segment centre)
             var j = 0
             while j + 1 < corr.count && corr[j + 1].center <= s { j += 1 }
             func apply(_ k: Int) -> Point2 {
@@ -550,7 +550,7 @@ public final class SurveyMapBuilder {
         return (0..<3).map { m[$0][3] / m[$0][$0] }
     }
 
-    // MARK: 磁场特征
+    // MARK: Field features
 
     func features(_ s: SurveySession, _ rep: inout SurveySessionReport) -> [(Int64, MagneticFeature)] {
         let ex = MagneticFeatureExtractor()
@@ -585,10 +585,10 @@ public final class SurveyMapBuilder {
     private func baselineRawBias(appBias: (Double, Double, Double)?, raw: [(tMs: Int64, v: (Double, Double, Double))],
                                  imu: [IMUSample]) -> ((Double, Double, Double), String)? {
         if let b = appBias, HardIronCheck.medianField(raw: raw.map { $0.v }, bias: [b.0, b.1, b.2]).map(HardIronCheck.plausibleUT.contains) == true {
-            // App 标定的偏置：扣掉之后 |B| 在地磁正常范围才用（偏置在录制前就变了的话退回下面的老办法）
+            // Bias calibrated by the app: use it only if |B| after removing it is in the normal geomagnetic range (otherwise the bias changed before recording; fall back to the old way below)
             return (b, "raw:app-bias")
         }
-        // 偏置 = 原始 − 校准 的中位数（整次会话）
+        // Bias = median of raw − calibrated (whole session)
         var dx: [Double] = [], dy: [Double] = [], dz: [Double] = []
         var j = 0
         for x in imu {
@@ -600,7 +600,7 @@ public final class SurveyMapBuilder {
         return ((bx, by, bz), "raw")
     }
 
-    /// 原始磁力计扣掉固定偏置出特征（时间顺序：加速度更新重力方向，原始磁力计逐个出特征）
+    /// Features from the raw magnetometer minus a fixed bias (in time order: accelerometer updates gravity, each raw magnetometer sample yields a feature)
     private func rawFeatures(_ raw: [(tMs: Int64, v: (Double, Double, Double))], imu: [IMUSample],
                              bias b: (Double, Double, Double), ex: MagneticFeatureExtractor) -> [(Int64, MagneticFeature)] {
         var out: [(Int64, MagneticFeature)] = []

@@ -1,7 +1,7 @@
 import Foundation
 
-/// 进入偏置估计、重力和低通滤波之前，先按传感器分别去重。两路的同一毫秒可以各有一条。
-/// 每次新会话重新创建，切换校准来源时继续使用同一个实例。
+/// De-duplicates each sensor separately before bias estimation, gravity and low-pass filtering. The two streams may each have one entry for the same millisecond.
+/// Created anew for each session; the same instance continues when the calibration source switches.
 public struct MagneticInputGate {
     private var imuMs: Int64?
     public private(set) var raw: (tMs: Int64, v: (Double, Double, Double))?
@@ -21,25 +21,25 @@ public struct MagneticInputGate {
         return true
     }
 
-    /// 偏置和跳变检测都要同一时刻附近的原始值。原始回调停顿时不能拿旧值与新姿态配对。
+    /// Bias and jump detection both need a raw value from about the same moment. When raw callbacks stall, an old value must not be paired with a new attitude.
     public func pairedRaw(at tMs: Int64) -> (Double, Double, Double)? {
         guard let raw, abs(raw.tMs - tMs) <= 30 else { return nil }
         return raw.v
     }
 }
 
-/// 磁场观测的新鲜度门（NAV-005）。
+/// Freshness gate for magnetic observations (NAV-005).
 ///
-/// App 的原始磁力计模式下，磁力计回调把最新特征存起来，IMU 回调每次直接拿「最新的那个」喂给定位器，
-/// 不看它是什么时候的：磁力计停了、回调被后台调度拖住、回来时时间戳乱了，旧特征会被一遍遍当成新的磁场证据，
-/// 定位器把它们平均进下一次观测更新，粒子被拉向「旧位置的磁场长这样的地方」。
+/// In the App's raw magnetometer mode, the magnetometer callback stores the latest feature and every IMU callback feeds "the latest one" to the localizer
+/// regardless of its age: if the magnetometer stops, callbacks are held up by background scheduling, or timestamps come back out of order, the old feature is treated as new evidence again and again,
+/// the localizer averages it into the next observation update, and particles are pulled towards "places where the field looks like the old position".
 ///
-/// 这里给每个特征带上时间戳和序号：
-/// - `offer`：时间戳不比上一个新（乱序 / 重复）直接丢弃；
-/// - `current(at:)`：特征比 IMU 时刻老 `maxAgeMs` 以上（磁力计停了）返回 nil，调用方这一刻就只用计步；
-///   也不返回比 IMU 时刻「新」太多的特征（时钟错位）。
-/// 磁力计 50 Hz、IMU 100 Hz，正常情况下同一个特征会被相邻的一两个 IMU 样本用到（采样保持），这是正常的；
-/// 门只挡超时的。
+/// Here each feature carries a timestamp and sequence number:
+/// - `offer`: a timestamp not newer than the previous (out of order / duplicate) is dropped;
+/// - `current(at:)`: a feature older than the IMU time by more than `maxAgeMs` (magnetometer stopped) returns nil, and the caller uses steps only at that moment;
+///   features too far "newer" than the IMU time (clock skew) are not returned either.
+/// With the magnetometer at 50 Hz and the IMU at 100 Hz, one feature is normally used by one or two neighbouring IMU samples (sample-and-hold); that is fine.
+/// The gate only blocks stale ones.
 public struct MagObservationGate {
     public struct Observation: Equatable {
         public var feature: MagneticFeature
@@ -47,14 +47,14 @@ public struct MagObservationGate {
         public var sequence: Int
     }
 
-    /// 特征最多比 IMU 时刻老多少（ms）
+    /// Maximum age of a feature relative to the IMU time (ms)
     public var maxAgeMs: Int64
-    /// 特征最多比 IMU 时刻新多少（ms）：两路时钟有点抖可以，差太多说明时间戳乱了
+    /// How far a feature may be newer than the IMU time (ms): a little jitter between the two clocks is fine, too much means the timestamps are wrong
     public var maxLeadMs: Int64
     public private(set) var latest: Observation?
-    /// 被丢弃的乱序 / 重复观测个数（诊断）
+    /// Number of out-of-order / duplicate observations dropped (diagnostics)
     public private(set) var rejectedOutOfOrder = 0
-    /// 因为超时没给出特征的次数（诊断）
+    /// Number of times no feature was given because it was stale (diagnostics)
     public private(set) var staleCount = 0
     private var seq = 0
 
@@ -63,7 +63,7 @@ public struct MagObservationGate {
         self.maxLeadMs = maxLeadMs
     }
 
-    /// 送一个新特征。时间戳不比上一个新时丢弃，返回 false。
+    /// Offers a new feature. Dropped (returns false) when its timestamp is not newer than the previous.
     @discardableResult
     public mutating func offer(_ f: MagneticFeature, tMs: Int64) -> Bool {
         if let l = latest, tMs <= l.tMs {
@@ -75,7 +75,7 @@ public struct MagObservationGate {
         return true
     }
 
-    /// IMU 时刻 tMs 可用的磁场特征；没有新鲜的返回 nil。
+    /// Magnetic feature usable at IMU time tMs; nil when nothing fresh.
     public mutating func current(at tMs: Int64) -> MagneticFeature? {
         guard let l = latest else { return nil }
         let age = tMs - l.tMs
@@ -86,7 +86,7 @@ public struct MagObservationGate {
         return l.feature
     }
 
-    /// 停止 / 重新开始定位时清空
+    /// Cleared when positioning stops / restarts
     public mutating func reset() {
         latest = nil
         rejectedOutOfOrder = 0

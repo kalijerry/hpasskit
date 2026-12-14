@@ -11,7 +11,7 @@ final class StoreDataTests: XCTestCase {
         ],
     ]
 
-    /// 服务端统一信封 { code, message, success, data: {...} }。
+    /// The server's common envelope { code, message, success, data: {...} }.
     func testMapInsideServerEnvelope() throws {
         let envelope: [String: Any] = ["code": "200", "message": "success", "success": true, "data": inner]
         let map = try StoreDataLoader.loadMap(JSONSerialization.data(withJSONObject: envelope))
@@ -21,7 +21,7 @@ final class StoreDataTests: XCTestCase {
         XCTAssertEqual(map.floorId, 7)
     }
 
-    /// data 字段本身又是一层 JSON 字符串。
+    /// The data field is itself another layer of JSON string.
     func testMapEnvelopeWithStringData() throws {
         let innerText = String(data: try JSONSerialization.data(withJSONObject: inner), encoding: .utf8)!
         let envelope: [String: Any] = ["code": "200", "success": true, "data": innerText]
@@ -29,7 +29,7 @@ final class StoreDataTests: XCTestCase {
         XCTAssertEqual(map.shelves.count, 1)
     }
 
-    /// 没有信封的普通地图不受影响；地图里自带的 data 字段（不带 success/code/message）也不会被误拆。
+    /// Plain maps without an envelope are unaffected; a map's own data field (without success/code/message) is not unwrapped by mistake.
     func testPlainMapStillWorks() throws {
         var plain = inner
         plain["data"] = ["unrelated": 1]
@@ -38,11 +38,11 @@ final class StoreDataTests: XCTestCase {
         XCTAssertEqual(map.crosses.count, 1)
     }
 
-    /// 货架的 (x, y) 是左上角，旋转绕左上角：90° 的货架应当朝下长出去，而不是以 (x, y) 为中心。
+    /// A shelf's (x, y) is the top-left corner and it rotates about it: a 90° shelf grows downward, not centred on (x, y).
     func testShelfAnchorIsTopLeftRotatedAboutCorner() throws {
         let map = try StoreDataLoader.loadMap(JSONSerialization.data(withJSONObject: inner))
         let s = try XCTUnwrap(map.shelves.first)
-        // 宽 200、高 40、旋转 90°：u = (0, 1)，v = (−1, 0)；中心 = (100, 100) + u·100 + v·20 = (80, 200)
+        // Width 200, height 40, rotated 90°: u = (0, 1), v = (−1, 0); centre = (100, 100) + u·100 + v·20 = (80, 200)
         XCTAssertEqual(s.x, 80, accuracy: 1e-6)
         XCTAssertEqual(s.y, 200, accuracy: 1e-6)
         XCTAssertEqual(s.rotation, 90)
@@ -50,7 +50,7 @@ final class StoreDataTests: XCTestCase {
         XCTAssertEqual(legacy.shelves[0].x, 100, accuracy: 1e-6)
     }
 
-    /// 圆和路点是中心，不能被当成左上角平移；桌台、方块按左上角。
+    /// Circles and waypoints are centres and must not be shifted as top-left corners; counters and blocks use the top-left corner.
     func testOtherElementsAnchors() throws {
         var m = inner
         m["mapElementList"] = [

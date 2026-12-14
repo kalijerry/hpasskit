@@ -2,7 +2,7 @@ import XCTest
 @testable import HPASSKit
 
 final class FieldFlatnessTests: XCTestCase {
-    /// gradUTPerM：|B| / Bz / Bh 每米都变这么多（沿 x）
+    /// gradUTPerM: |B| / Bz / Bh each change this much per metre (along x)
     private func field(gradUTPerM g: Double) -> MagneticFieldMap {
         let w = 1000.0, h = 1000.0, cell = 50.0
         let cols = Int(w / cell), rows = Int(h / cell)
@@ -25,12 +25,12 @@ final class FieldFlatnessTests: XCTestCase {
 
     func testGradientFieldContrast() throws {
         let m = field(gradUTPerM: 4)
-        // 中间一格：x 方向 ±1 m 差 4 µT、y 方向 0、对角线 1.41 m 差 4 µT（按米折成 2.83）→ (4+4+0+0+4×2.83)/8
+        // Middle cell: ±1 m in x differs by 4 µT, 0 in y, the 1.41 m diagonal differs by 4 µT (2.83 per metre) → (4+4+0+0+4×2.83)/8
         let c = try XCTUnwrap(m.localContrast(at: Point2(525, 525)))
         XCTAssertEqual(c, (8 + 4 * 4 / 2.0.squareRoot()) / 8, accuracy: 1e-6)
         let f = try XCTUnwrap(m.flatness())
         XCTAssertGreaterThan(f.contrastMedianUT, MagneticFieldMap.flatThresholdUT)
-        // 只有有数据区域最外一圈（一侧没邻居）会落到 2 µT 以下：20 × 20 格里 4 条边上的 64 格 = 16%
+        // Only the outermost ring of the data area (no neighbour on one side) drops below 2 µT: 64 cells on the 4 edges of 20 × 20 = 16%
         XCTAssertEqual(f.flatShare, 0.16, accuracy: 1e-9)
         XCTAssertNil(m.localContrast(at: Point2(-10, 10)))
     }

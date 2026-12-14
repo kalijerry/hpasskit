@@ -1,42 +1,42 @@
 import Foundation
 
-// MARK: - 坐标与单位约定（整个 Fusion 模块通用）
+// MARK: - Coordinate and unit conventions (shared by the whole Fusion module)
 //
-// 【单位】公开 API 一律用厘米（与仓库其他部分、StoreMap / Point2 一致）；
-//        引擎内部状态用米和弧度，只在 updateFix / setInitialPosition / FusionOutput 边界换算。
+// [Units] The public API always uses centimetres (consistent with the rest of the repo, StoreMap / Point2);
+//        internal engine state uses metres and radians, converted only at the updateFix / setInitialPosition / FusionOutput boundary.
 //
-// 【地图系】Point2 的 x 向右、y 向下（见 Models/Geometry.swift）。
+// [Map frame] Point2 x points right, y down (see Models/Geometry.swift).
 //
-// 【航向 headingRad】
-//   - 0 表示朝向地图 +y 轴；
-//   - dx = L·sin θ，dy = L·cos θ（θ = 90° 即朝向地图 +x 轴）；
-//   - 因为地图 y 轴向下，这个旋转方向在真实世界俯视图里是「逆时针」，
-//     所以 θ̇ = +ω_up（ω_up 为角速度在竖直向上方向的分量，右手系逆时针为正）；
-//   - 与罗盘方位角 ψ（正北起顺时针为正）的关系：θ = declination − ψ。
+// [Heading headingRad]
+//   - 0 means facing map +y;
+//   - dx = L·sin θ, dy = L·cos θ (θ = 90° faces map +x);
+//   - because map y points down, this rotation is "counter-clockwise" seen from above in the real world,
+//     so θ̇ = +ω_up (ω_up is the component of angular rate along vertical up, counter-clockwise positive in a right-handed frame);
+//   - relation to compass bearing ψ (clockwise from north positive): θ = declination − ψ.
 //
-// 【magneticDeclinationDeg】定义为「地图 +y 轴的磁罗盘方位角（度，顺时针）」。
-//   例如场地地图的 +y 指向磁北偏东 30°，就填 30。调用方负责提供。
+// [magneticDeclinationDeg] defined as "compass bearing of map +y (degrees, clockwise)".
+//   E.g. if the venue map's +y points 30° east of magnetic north, use 30. Provided by the caller.
 //
-// 【输出范围】headingRad ∈ [0, 2π)，headingDeg ∈ [0, 360)。
+// [Output ranges] headingRad ∈ [0, 2π), headingDeg ∈ [0, 360).
 
-/// 一条归一化后的 IMU 样本。列定义与 `docs/data-format.md` 的 `imu.csv` 完全一致
-/// （Android 传感器约定：手机屏幕朝上平放时 az ≈ +9.81；陀螺 rad/s 右手系；磁场 µT 已校准）。
+/// One normalized IMU sample. Columns match `imu.csv` in `docs/data-format.md` exactly
+/// (Android sensor convention: az ≈ +9.81 with the phone flat screen up; gyro rad/s right-handed; field µT calibrated).
 public struct IMUSample {
-    /// Unix 毫秒（UTC）。
+    /// Unix milliseconds (UTC).
     public var tMs: Int64
-    /// 加速度 m/s²，含重力。
+    /// Acceleration m/s², including gravity.
     public var ax, ay, az: Double
-    /// 角速度 rad/s。
+    /// Angular rate rad/s.
     public var gx, gy, gz: Double
-    /// 磁场 µT。
+    /// Magnetic field µT.
     public var mx, my, mz: Double
-    /// 格式 v4 的 `gvx,gvy,gvz`：系统（陀螺辅助）给出的重力方向，m/s²，**Android 约定**（平放屏幕朝上 ≈ (0, 0, +9.81)，
-    /// 即和静止时的加速度读数同向；iOS 端 CoreMotion 的 gravity 要取负）。老数据没有这几列时为 nil，
-    /// 姿态滤波 / 地磁特征退回加速度低通。
+    /// Format v4 `gvx,gvy,gvz`: gravity direction from the system (gyro-aided), m/s², **Android convention** (flat screen up ≈ (0, 0, +9.81),
+    /// i.e. the same direction as the accelerometer reading at rest; CoreMotion gravity on iOS must be negated). nil for old data without these columns,
+    /// in which case the attitude filter / magnetic features fall back to the acceleration low-pass.
     public var gravity: (x: Double, y: Double, z: Double)?
-    /// 格式 v4 的 `qw,qx,qy,qz`：姿态四元数，设备系 → 世界系（世界 z 向上，偏航任意），Android `TYPE_ROTATION_VECTOR` 约定。
-    /// 只在 v4 文件里才当真（v3 的实时定位页写的是占位 1,0,0,0）。目前只用来在没有重力列时推「向上」方向，
-    /// 偏航一律不用（iOS 的参考系换算还没在真机上核对过）。
+    /// Format v4 `qw,qx,qy,qz`: attitude quaternion, device frame → world frame (world z up, arbitrary yaw), Android `TYPE_ROTATION_VECTOR` convention.
+    /// Only trusted in v4 files (the v3 live positioning screen wrote a placeholder 1,0,0,0). Currently only used to derive "up" when there are no gravity columns;
+    /// yaw is never used (iOS reference frame conversion has not been checked on a device yet).
     public var attitude: (w: Double, x: Double, y: Double, z: Double)?
 
     public init(tMs: Int64,
@@ -62,9 +62,9 @@ public struct IMUSample {
         self.attitude = attitude
     }
 
-    /// 读 `imu.csv` 的一行（已按逗号切开，含表头顺序 `t_ms,ax,ay,az,gx,gy,gz,mx,my,mz,mag_acc,qw,qx,qy,qz,heading_deg[,gvx,gvy,gvz]`）。
-    /// 列数 ≥ 19 视为格式 v4：重力列模长在 5～15 m/s² 之间才用（0 = 当时不可用），四元数模长接近 1 才用；
-    /// v3（16 列）的四元数是占位值，不读。前 10 列不全时返回 nil。
+    /// Reads one row of `imu.csv` (already split on commas, header order `t_ms,ax,ay,az,gx,gy,gz,mx,my,mz,mag_acc,qw,qx,qy,qz,heading_deg[,gvx,gvy,gvz]`).
+    /// ≥ 19 columns counts as format v4: gravity columns are used only with magnitude 5–15 m/s² (0 = unavailable at the time), the quaternion only with magnitude close to 1;
+    /// the v3 (16-column) quaternion is a placeholder and not read. Returns nil when the first 10 columns are incomplete.
     public static func fromCSV<S: StringProtocol>(_ r: [S]) -> IMUSample? {
         guard r.count >= 10, let t = Int64(r[0]) else { return nil }
         let v = r[1...9].map { Double($0) ?? 0 }
@@ -81,14 +81,14 @@ public struct IMUSample {
         return s
     }
 
-    /// imu.csv 的 mx..mz 是不是可用的「校准后」磁场。实时定位的参考系不含磁力计、还没有本机硬铁偏置时，
-    /// App 写 0,0,0（mag_acc = -1）：这种行不能拿来估偏置（原始 − 0 = 设备系平均磁场），也不出特征。
+    /// Whether mx..mz in imu.csv is a usable "calibrated" field. When the live positioning reference frame has no magnetometer and there is no device hard-iron bias yet,
+    /// the App writes 0,0,0 (mag_acc = -1): such rows cannot estimate a bias (raw − 0 = mean field in the device frame) and give no features.
     public static func calibratedFieldValid(_ m: (Double, Double, Double)) -> Bool {
         let n = (m.0 * m.0 + m.1 * m.1 + m.2 * m.2).squareRoot()
         return n.isFinite && n > 1
     }
 
-    /// 「向上」在设备系中的单位向量：优先重力列，其次四元数，都没有则 nil（调用方退回加速度低通）。
+    /// Unit vector of "up" in the device frame: gravity columns first, then the quaternion, otherwise nil (the caller falls back to the acceleration low-pass).
     var upFromSample: FusionVec3? {
         if let g = gravity {
             let v = FusionVec3(g.x, g.y, g.z)
@@ -99,129 +99,129 @@ public struct IMUSample {
     }
 }
 
-/// 融合引擎的外部可调参数。单位见各字段注释。
+/// Externally tunable parameters of the fusion engine. Units in each field's comment.
 public struct FusionConfig {
-    /// 地图 +y 轴相对磁北的方位角（度，顺时针为正）。由调用方提供。
+    /// Bearing of map +y relative to magnetic north (degrees, clockwise positive). Provided by the caller.
     public var magneticDeclinationDeg: Double = 0
-    /// 通道约束时在通道边缘内侧预留的安全距离（cm）。
+    /// Safety distance (cm) kept inside the aisle edge for aisle constraints.
     public var corridorMarginCm: Double = 30
-    /// 是否用磁罗盘持续修正航向。室内钢结构附近罗盘常偏几十度，手动设航向时建议关闭，只靠陀螺。
+    /// Whether to keep correcting heading with the magnetic compass. Indoors near steel the compass is often tens of degrees off; with a manually set heading, turning it off and relying on the gyro is recommended.
     public var useMagneticHeading: Bool = true
-    /// 相对航向 PDR：步间按当前 IMU 时刻推进；摆臂/口袋用连续滤波，检测到转弯时缩短航向时间常数。
+    /// Relative-heading PDR: between steps, advance at the current IMU time; swinging / pocket use continuous filtering and shorten the heading time constant when a turn is detected.
     public var turnAwarePDR = false
-    /// #109 手机航向 + IMU 估计的手机—行走夹角；转动含糊时仅临时扩大方向分布。
+    /// #109 phone heading + IMU-estimated phone–walking angle; when rotation is ambiguous only the direction distribution is widened temporarily.
     public var walkingDirectionPDR = false
-    /// 手持看屏时从步态判断「倒着走 / 横着走」，按真实行走方向推步（见 GaitDirectionDetector）。
+    /// When held for reading, detect "walking backwards / sideways" from gait and push steps in the real walking direction (see GaitDirectionDetector).
     public var gaitDirectionPDR = false
-    /// 步长整体缩放（默认 1）。用计步器的距离校正步长时，由调用方调整。
+    /// Overall step length scale (default 1). Adjusted by the caller when correcting step length from pedometer distance.
     public var stepLengthScale: Double = 1
-    /// 实验：只在连续、可信的起步步态上补偿步长，默认关闭。
+    /// Experimental: compensate step length only during a continuous, trustworthy start-up gait; off by default.
     public var startupStrideAdaptation = false
-    /// 是否启用通道约束。
+    /// Whether aisle constraints are enabled.
     public var useCorridorConstraint: Bool = true
-    /// confidence = 1 时单次定位结果的 1σ 误差（cm）。
+    /// 1σ error (cm) of a single fix at confidence = 1.
     public var fixNoiseCm: Double = 200
-    /// 单步步长上限（m）。
+    /// Maximum single step length (m).
     public var maxStepLengthM: Double = 1.0
-    /// 两步之间的最小时间间隔（ms）。250 ms → 最高 4 步/s，高于人类正常步频上限。
+    /// Minimum time between two steps (ms). 250 ms → at most 4 steps/s, above the normal human cadence limit.
     public var minStepIntervalMs: Int64 = 250
-    /// 输出节拍（ms）。340 ms ≈ 3 Hz。
+    /// Output tick (ms). 340 ms ≈ 3 Hz.
     public var outputIntervalMs: Int64 = 340
-    /// 携带无关的运动模型（携带模式分类、分模式步长 / 航向噪声、摆臂步幅平均、重力列）。
-    /// 默认 `enabled = false`：引擎行为和以前完全一样。见 `CarryMotionConfig`。
+    /// Carry-independent motion model (carry mode classification, per-mode step length / heading noise, swing stride averaging, gravity columns).
+    /// Default `enabled = false`: the engine behaves exactly as before. See `CarryMotionConfig`.
     public var motion = CarryMotionConfig()
 
     public init() {}
 }
 
-/// 携带无关运动模型的开关和参数。全部默认关 / 占位，打开后才改变引擎行为。
+/// Switch and parameters of the carry-independent motion model. All off / placeholders by default; engine behaviour changes only when enabled.
 public struct CarryMotionConfig {
-    /// 总开关。false = 原有行为（前向轴航向、单一 K、固定计步阈值、不跑分类器、不用重力列）。
+    /// Master switch. false = original behaviour (forward-axis heading, single K, fixed step thresholds, no classifier, no gravity columns).
     public var enabled = false
-    /// 样本里有重力列（格式 v4）时，姿态滤波和「向上」方向直接用它（CoreMotion 的 gravity 是陀螺辅助的，
-    /// 摆臂时比加速度低通稳得多）；没有时照旧互补滤波。
+    /// When samples have gravity columns (format v4), the attitude filter and "up" use them directly (CoreMotion gravity is gyro-aided,
+    /// much steadier than an acceleration low-pass when swinging); otherwise the complementary filter as before.
     public var useSampleGravity = true
-    /// 引擎内部跑 `CarryModeClassifier`。false = 携带模式由外部（App 带近距离传感器的分类）用 `FusionEngine.setCarryMode` 给。
+    /// Run `CarryModeClassifier` inside the engine. false = carry mode given from outside (App classification with the proximity sensor) via `FusionEngine.setCarryMode`.
     public var internalClassifier = true
-    /// 分类器阈值（占位，待自采 iPhone 双机数据标定）。
+    /// Classifier thresholds (placeholders, to be calibrated on our own two-iPhone data).
     public var thresholds = CarryModeThresholds()
-    /// 分模式参数表（占位，待自采 iPhone 双机数据标定）。
+    /// Per-mode parameter table (placeholders, to be calibrated on our own two-iPhone data).
     public var table = CarryMotionTable.placeholder
-    /// 计步：自适应阈值 + 步频锁（`StepDetectorTuning`）。false = 原有固定阈值。
+    /// Step detection: adaptive threshold + cadence lock (`StepDetectorTuning`). false = original fixed thresholds.
     public var adaptiveStepDetection = true
     public var stepTuning = StepDetectorTuning()
-    /// 表里标了 `strideAverageHeading` 的模式（摆臂 / 口袋）用一个步幅周期的滑动圆平均航向推步，而不是步事件瞬间的航向。
+    /// Modes marked `strideAverageHeading` in the table (swinging / pocket) push steps with a sliding circular mean heading over one stride period, not the heading at the step event.
     public var strideAverageHeading = true
-    /// 「操作手机」事件（陀螺突增 + 倾角大变）也上报：粒子滤波立刻把航向偏差撒开 `handledSpreadDeg`（nil = 整圆）。
-    /// 默认整圆：手机被大幅转过之后夹角 δ 就是未知的（陀螺偏航积分对大幅翻转不保几何，实测 texting→pocket 之后引擎航向
-    /// 偏了 90° 而不是口袋几何的 35°），只撒 30° 的话等分类器 2～3 s 后判出新模式时粒子已经全走偏、顶在墙上，
-    /// 这时再整圆重撒位置已经错了几米，磁场在走廊里分不出「落后几米」和「走反」。整圆撒开让一部分粒子一直跟着真位置走，
-    /// 其余被墙 / 磁场淘汰；分类器判出新模式后再按该模式的先验重撒一次。
+    /// "Handling the phone" events (gyro burst + large tilt change) are reported too: the particle filter immediately spreads heading offsets by `handledSpreadDeg` (nil = full circle).
+    /// Full circle by default: after the phone is turned a lot, the angle δ is unknown (gyro yaw integration does not preserve geometry through large flips; measured texting→pocket left engine heading
+    /// 90° off rather than the pocket geometry's 35°). Spreading only 30° means that by the time the classifier detects the new mode 2–3 s later the particles have all gone off and are pinned against walls;
+    /// a full-circle respread then is already several metres off in position, and in a corridor the field cannot tell "a few metres behind" from "walking the wrong way". A full-circle spread keeps some particles following the true position,
+    /// while walls / magnetics eliminate the rest; once the classifier detects the new mode it respreads with that mode's prior.
     public var reportHandledEvents = true
     public var handledSpreadDeg: Double? = nil
-    /// 「操作手机」之后判出的新模式即使是 texting / upright（δ 几何上≈0），也不按 15° 紧先验重撒：引擎航向是 ω·up 积分，
-    /// 翻转之后已经不等于前向轴方位角（评审）。保留 handled 撒开的偏差，只在附近再撒这么多（度，nil = 整圆）。
-    /// 占位值，待自采 iPhone 双机数据标定（等有了陀螺积分的完整姿态、能几何地重算前向轴方位角再收紧）
+    /// Even if the mode detected after "handling the phone" is texting / upright (δ ≈ 0 geometrically), it does not respread with the tight 15° prior: engine heading is the ω·up integral,
+    /// which no longer equals the forward-axis bearing after a flip (review). Keep the offsets spread by handled and only spread this much more around them (degrees, nil = full circle).
+    /// Placeholder, to be calibrated on our own two-iPhone data (tighten once full attitude from gyro integration can recompute the forward-axis bearing geometrically)
     public var postHandledSpreadDeg: Double? = 30
-    /// 只有紧跟「操作手机」事件的模式变化才按新模式的先验重撒航向偏差。δ（手机-行走夹角）只在手机相对身体被转过时才变，
-    /// 而那一定伴随操作手机事件；没有事件的变化是分类器自己改了看法——公开真实手持数据（ILC）里约两成时间被判成包里 / 摆臂，
-    /// 每次都整圆重撒时已知起点跟踪中位从 3.2 m 坏到 5.0 m、错定 30% → 50%。这种变化只切参数、保留偏差，再撒 `unhandledChangeSpreadDeg`
+    /// Only a mode change right after a "handling the phone" event respreads heading offsets with the new mode's prior. δ (phone–walking angle) changes only when the phone is turned relative to the body,
+    /// which always comes with a handling event; a change without one is the classifier changing its mind: in public real handheld data (ILC) about a fifth of the time is classified as bag / swinging,
+    /// and respreading the full circle every time made known-start tracking median go from 3.2 m to 5.0 m and wrong fixes from 30% to 50%. Such changes only switch parameters and keep offsets, spreading `unhandledChangeSpreadDeg` more
     public var respreadOnlyAfterHandled = true
-    /// 没有操作手机事件的模式变化：在原偏差附近撒多少（度）。占位值，待自采 iPhone 双机数据标定
+    /// Mode change without a handling event: how much to spread around the existing offsets (degrees). Placeholder, to be calibrated on our own two-iPhone data
     public var unhandledChangeSpreadDeg: Double = 5
 
     public init() {}
 }
 
-/// 携带模式事件（`FusionEngine.onCarryEvent`）。`MagneticLocalizer.apply(_:)` 直接吃它。
+/// Carry-mode event (`FusionEngine.onCarryEvent`). `MagneticLocalizer.apply(_:)` consumes it directly.
 public struct CarryMotionEvent {
     public enum Kind {
-        /// 第一次判出携带姿态：只切分模式参数，不重撒（起点先验还有效）
+        /// First carry pose detected: only switch per-mode parameters, no respread (the start prior is still valid)
         case initial
-        /// 携带姿态变了：按新模式的先验重撒航向偏差 / 步长比例
+        /// Carry pose changed: respread heading offsets / step scales with the new mode's prior
         case changed
-        /// 「操作手机」（1 s 内陀螺突增且倾角变化很大）：在当前偏差附近撒开
+        /// "Handling the phone" (gyro burst and large tilt change within 1 s): spread around the current offsets
         case handled
     }
     public var tMs: Int64
     public var kind: Kind
-    /// 事件前后的「携带姿态」（不含 still / unknown）。
+    /// Carry pose before and after the event (excluding still / unknown).
     public var from: CarryMode
     public var to: CarryMode
-    /// 粒子航向偏差该怎么重撒：1σ（度，nil = 整圆均匀）、先验中心（度，多个 = 多峰）、是否保留原偏差只在附近撒开。
+    /// How to respread particle heading offsets: 1σ (degrees, nil = uniform full circle), prior centres (degrees, several = multimodal), whether to keep existing offsets and only spread around them.
     public var headingSpreadDeg: Double?
     public var headingCentersDeg: [Double]
     public var keepBias: Bool
     public var initialScaleSigma: Double
-    /// 重撒之后走这么远（cm）不判丢
+    /// No loss detection within this distance (cm) after a respread
     public var lostSuppressCm: Double
 }
 
-/// 一帧融合输出。
+/// One frame of fusion output.
 public struct FusionOutput {
-    /// 产生这帧输出的 IMU 样本时间戳（Unix ms）。
+    /// Timestamp of the IMU sample that produced this output (Unix ms).
     public var tMs: Int64
-    /// 位置，单位 **厘米**，地图系。
+    /// Position, in **centimetres**, map frame.
     public var position: Point2
-    /// 推步航向，弧度，0 = +y；无罗盘时为相对坐标系。范围 [0, 2π)。
+    /// Step heading, radians, 0 = +y; relative frame without a compass. Range [0, 2π).
     public var headingRad: Double
-    /// 同上，单位度，范围 [0, 360)。
+    /// Same, in degrees, range [0, 360).
     public var headingDeg: Double
-    /// 距上一帧输出以来是否检出过脚步（输出 3 Hz 低于步频，所以是「区间内有无」）。
+    /// Whether any step was detected since the previous output (output is 3 Hz, below cadence, so this means "any within the interval").
     public var stepDetected: Bool
-    /// 最近一步的平滑步长（m）；还没检出过步时为 0。
+    /// Smoothed length of the latest step (m); 0 before any step.
     public var stepLengthM: Double
-    /// 累计步数。
+    /// Cumulative step count.
     public var stepCount: Int
-    /// 位置 1σ 不确定度（cm），取 EKF 位置协方差两个对角元的均方根。
+    /// Position 1σ uncertainty (cm), RMS of the two diagonal entries of the EKF position covariance.
     public var uncertaintyCm: Double
-    /// 本帧通道约束是否真的移动了点。
+    /// Whether the aisle constraint actually moved the point this frame.
     public var wasConstrained: Bool
-    /// 运动检测结果（加速度动态分量在 1 s 窗内的方差超阈值）。
+    /// Motion detection result (variance of the dynamic acceleration over a 1 s window above threshold).
     public var isMoving: Bool
-    /// 当前携带模式（`FusionConfig.motion.enabled` 时才有，否则 `.unknown`）。
+    /// Current carry mode (only with `FusionConfig.motion.enabled`, otherwise `.unknown`).
     public var carryMode: CarryMode
-    /// nil = 使用旧的运动模型，不增加行进方向残差。
+    /// nil = old motion model, no walking-direction residual added.
     public var walkingDirection: WalkingDirectionMotion?
 
     public init(tMs: Int64, position: Point2, headingRad: Double, headingDeg: Double,
@@ -243,9 +243,9 @@ public struct FusionOutput {
     }
 }
 
-// MARK: - 内部数学工具
+// MARK: - Internal math helpers
 
-/// 三维向量。不用 simd，纯 Double。
+/// 3D vector. Plain Double, no simd.
 struct FusionVec3 {
     var x: Double
     var y: Double
@@ -277,28 +277,28 @@ struct FusionVec3 {
                    x * b.y - y * b.x)
     }
 
-    /// 单位化；模长过小时返回零向量（不崩、不产生 NaN）。
+    /// Normalized; returns the zero vector when the magnitude is tiny (no crash, no NaN).
     var normalized: FusionVec3 {
         let n = norm
         return n > 1e-12 ? self * (1.0 / n) : FusionVec3.zero
     }
 
-    /// 与另一个向量的夹角（rad，0…π）；任一为零向量时返回 0。
+    /// Angle to another vector (rad, 0…π); 0 when either is the zero vector.
     func angle(to b: FusionVec3) -> Double {
         let d = norm * b.norm
         guard d > 1e-12 else { return 0 }
         return acos(FusionMath.clamp(dot(b) / d, -1, 1))
     }
 
-    /// 去掉沿单位向量 `up` 的分量（投影到与 up 垂直的平面）。
+    /// Removes the component along unit vector `up` (projects onto the plane perpendicular to up).
     func horizontal(up: FusionVec3) -> FusionVec3 { self - up * dot(up) }
 }
 
-/// 角度/数值工具。模块内不允许自由函数，统一挂在这个 enum 上。
+/// Angle / numeric helpers. No free functions in the module; everything hangs off this enum.
 enum FusionMath {
     static let gravity: Double = 9.80665
 
-    /// 规范化到 (−π, π]。
+    /// Normalizes to (−π, π].
     static func wrapPi(_ a: Double) -> Double {
         guard a.isFinite else { return 0 }
         let twoPi = 2.0 * Double.pi
@@ -308,7 +308,7 @@ enum FusionMath {
         return x
     }
 
-    /// 规范化到 [0, 2π)。
+    /// Normalizes to [0, 2π).
     static func wrapTwoPi(_ a: Double) -> Double {
         guard a.isFinite else { return 0 }
         let twoPi = 2.0 * Double.pi
@@ -327,15 +327,15 @@ enum FusionMath {
         return v
     }
 
-    /// 单极点低通的一步系数：alpha = dt / (tau + dt)。
+    /// One-step coefficient of a single-pole low-pass: alpha = dt / (tau + dt).
     static func lpfAlpha(dt: Double, tau: Double) -> Double {
         let d = max(dt, 0.0)
         let t = max(tau, 1e-6)
         return d / (t + d)
     }
 
-    /// 绕 `up` 从 a 的水平投影转到 b 的水平投影的有向夹角（rad，逆时针为正，与 θ 同向）。
-    /// 任一投影太短（接近竖直）时返回 nil。
+    /// Signed angle (rad, counter-clockwise positive, same sense as θ) about `up` from the horizontal projection of a to that of b.
+    /// nil when either projection is too short (nearly vertical).
     static func horizontalAngle(from a: FusionVec3, to b: FusionVec3, up: FusionVec3, minHoriz: Double = 0.2) -> Double? {
         let ah = a.horizontal(up: up), bh = b.horizontal(up: up)
         guard ah.norm > minHoriz, bh.norm > minHoriz else { return nil }
@@ -343,8 +343,8 @@ enum FusionMath {
         return v.isFinite ? v : nil
     }
 
-    /// 世界「向上」(0,0,1) 在设备系中的方向。四元数 q 为设备系 → 世界系（v_world = q·v_dev·q*，Android 旋转向量约定），
-    /// 那么 v_dev = Rᵀ·(0,0,1) = R 的第三行。
+    /// Direction of world "up" (0,0,1) in the device frame. Quaternion q is device → world (v_world = q·v_dev·q*, Android rotation vector convention),
+    /// so v_dev = Rᵀ·(0,0,1) = the third row of R.
     static func upFromQuaternion(w: Double, x: Double, y: Double, z: Double) -> FusionVec3? {
         let n = (w * w + x * x + y * y + z * z).squareRoot()
         guard n.isFinite, n > 1e-6 else { return nil }
@@ -353,7 +353,7 @@ enum FusionMath {
         return v.norm > 0.5 ? v.normalized : nil
     }
 
-    /// 一组角度（rad）的加权圆平均；权重和为 0 时返回 nil。
+    /// Weighted circular mean of angles (rad); nil when the weights sum to 0.
     static func circularMean(_ angles: [Double], weights: [Double]? = nil) -> Double? {
         var s = 0.0, c = 0.0, w = 0.0
         for (i, a) in angles.enumerated() {

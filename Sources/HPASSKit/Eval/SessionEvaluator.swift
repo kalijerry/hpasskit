@@ -1,7 +1,7 @@
 import Foundation
 
-/// 一次测试会话的定位精度。参考轨迹 = 这个会话自己的采集轨迹（ARKit + 贴通道），定位 = 冷启动地磁（+ 蓝牙），
-/// 磁场图和蓝牙指纹只用「建图会话」生成，测试会话不参与（不是自己考自己）。
+/// Positioning accuracy of one test session. Reference track = the session's own survey track (ARKit + aisle snapping); positioning = cold-start magnetic (+ BLE).
+/// The magnetic map and BLE fingerprints are built only from survey sessions; test sessions are not included (no self-testing).
 public struct EvalReport: Codable {
     public var session: String
     public var medianCm: Double?
@@ -12,42 +12,42 @@ public struct EvalReport: Codable {
     public var pathM: Double
     public var points: Int
     public var usedBLE: Bool
-    /// 有把握时误差超过 5 m 的比例（「定错了还很自信」，最伤人的情况）
+    /// Share of confident fixes with error over 5 m ("wrong but confident", the most harmful case)
     public var wrongFixShare: Double?
-    /// 蓝牙交叉检验判错、重新找的次数
+    /// Number of BLE cross-check rejections and re-searches
     public var crossCheckResets: Int = 0
-    /// 只算参考位置在磁场图覆盖范围内（离有数据的格子 1.5 m 内）的点：去掉「走到建图没走过的地方」的影响
+    /// Only points whose reference position is inside the magnetic map coverage (within 1.5 m of a cell with data): removes the effect of walking where no survey went
     public var inMapMedianCm: Double?
     public var inMapP90Cm: Double?
     public var inMapWithin1m: Double?
-    /// 参考轨迹有多少比例在磁场图覆盖范围内
+    /// Share of the reference track inside the magnetic map coverage
     public var inMapShare: Double?
-    /// 每个已定位点的误差（cm），汇总多个会话时用
+    /// Error of every fixed point (cm), used when aggregating sessions
     public var errorsCm: [Double] = []
-    /// `.pdrIMU` + 携带运动模型：回放结束时惯导引擎学到的分模式步长比例（App 存到本机、下次恢复的那份，见 StepScaleStore）
-    /// 和这次在线标定吸收了几次。hpass-eval --carry-k 按时间顺序把前一次的传给下一次
+    /// `.pdrIMU` + carry motion model: per-mode step scales learned by the inertial engine at the end of replay (what the app stores and restores next time, see StepScaleStore)
+    /// and how many online calibrations it absorbed. hpass-eval --carry-k passes each one on to the next in time order
     public var learnedStepScales: [String: Double]?
     public var stepScaleAbsorbed: Int?
-    /// --carry-k：这次是同一个场地按时间顺序回放的第几个会话（0 = 第一次，还没有学到的 K）
+    /// --carry-k: index of this session in the time-ordered replay of one venue (0 = first, no learned K yet)
     public var sequenceIndex: Int?
-    /// 参考轨迹上的点数（含没定到位的），算「定位覆盖率」
+    /// Number of points on the reference track (including unfixed ones), for positioning coverage
     public var refPoints: Int = 0
-    /// 和 errorsCm 一一对应：报的 1σ 不确定度（cm；−1 = 没报），量不确定度标定
+    /// One to one with errorsCm: reported 1σ uncertainty (cm; −1 = none), for uncertainty calibration
     public var uncertaintiesCm: [Double] = []
-    /// 相邻两个有把握的打分点之间估计 / 参考走过的路（cm）和估计跳 > 3 m 的次数（见 `LocalizationEvaluator`），量跳点 / 来回抖
+    /// Path walked by estimate / reference between consecutive confident scoring points (cm) and the number of estimate jumps > 3 m (see `LocalizationEvaluator`), measuring jumps / jitter
     public var estPathCm: Double = 0
     public var refPathFixCm: Double = 0
     public var bigJumps: Int = 0
-    /// IMU 回放的全程汇总；不含事件时间或原始样本。未使用 IMU 的报告不带此字段。
+    /// Whole-replay IMU summary; no event times or raw samples. Absent from reports that did not use the IMU.
     public var walkingDirectionDiagnostics: WalkingDirectionDiagnostics?
 
     public var line: String {
         func f(_ v: Double?) -> String { v.map { String(format: "%.0f", $0) } ?? "—" }
-        return "\(session)\t中位 \(f(medianCm)) cm\tP90 \(f(p90Cm)) cm\t≤1m \(within1m.map { "\(Int($0 * 100))%" } ?? "—")"
-            + "\t跳 \(jumps)\t首次定位 \(firstFixM.map { String(format: "%.1f m", $0) } ?? "没定到")\t走了 \(Int(pathM)) m"
-            + "\t错定 \(wrongFixShare.map { "\(Int($0 * 100))%" } ?? "—")"
-            + (usedBLE ? "\t+蓝牙（交叉检验重找 \(crossCheckResets) 次）" : "")
-            + "\n    └ 只看建图覆盖到的地方（占 \(inMapShare.map { "\(Int($0 * 100))%" } ?? "—")）：中位 \(f(inMapMedianCm)) cm\tP90 \(f(inMapP90Cm)) cm\t≤1m \(inMapWithin1m.map { "\(Int($0 * 100))%" } ?? "—")"
+        return "\(session)\tmedian \(f(medianCm)) cm\tP90 \(f(p90Cm)) cm\t≤1m \(within1m.map { "\(Int($0 * 100))%" } ?? "—")"
+            + "\tjumps \(jumps)\tfirst fix \(firstFixM.map { String(format: "%.1f m", $0) } ?? "none")\twalked \(Int(pathM)) m"
+            + "\twrong fix \(wrongFixShare.map { "\(Int($0 * 100))%" } ?? "—")"
+            + (usedBLE ? "\t+BLE (cross-check re-searches \(crossCheckResets))" : "")
+            + "\n    └ surveyed area only (\(inMapShare.map { "\(Int($0 * 100))%" } ?? "—") of track): median \(f(inMapMedianCm)) cm\tP90 \(f(inMapP90Cm)) cm\t≤1m \(inMapWithin1m.map { "\(Int($0 * 100))%" } ?? "—")"
     }
 }
 
@@ -58,8 +58,8 @@ private func pct(_ a: [Double], _ q: Double) -> Double? {
 }
 
 public enum SessionEvaluator {
-    /// 会话录制时 App 标定的偏置，扣掉之后 |B| 在地磁正常范围才用（和建图 `SurveyMapBuilder.features` 同一条规则）；
-    /// 回放时用它扣原始磁力计 = App 有偏置存档时的实时定位
+    /// Bias calibrated by the app at recording time, used only if |B| after removing it is in the normal geomagnetic range (same rule as `SurveyMapBuilder.features`);
+    /// replay subtracts it from the raw magnetometer = live positioning when the app has a saved bias
     public static func usableAppBias(_ s: SurveySession) -> (Double, Double, Double)? {
         guard let b = s.appBias, !s.raw.isEmpty,
               HardIronCheck.medianField(raw: s.raw.map { $0.v }, bias: [b.0, b.1, b.2]).map(HardIronCheck.plausibleUT.contains) == true
@@ -67,47 +67,47 @@ public enum SessionEvaluator {
         return b
     }
 
-    /// 建图方式
+    /// How the map is built
     public enum MapBuild {
-        /// 和云端出图（hpass-build）完全一样：MultiSessionFusion.buildProduction —— 三遍融合（全局解偏移，和会话顺序无关）、
-        /// 有标签位置表 / 货架标签时的轨迹锚定修正、质量筛选（不合格的段 / 会话不用）、磁场图只用主体连通分量
+        /// Exactly like the cloud build (hpass-build): MultiSessionFusion.buildProduction: three-pass fusion (global offset solve, independent of session order),
+        /// tag-anchored track correction when a tag table / shelf signs exist, quality screening (failing windows / sessions unused), field map from the main connected component only
         case production
-        /// 同一条流水线（同一份代码）的融合核心：全局解偏移 + 有标签时的轨迹锚定修正，**不做**质量筛选、
-        /// **不排除**和主体连不上的分量（各分量各自对齐，分量之间不对齐）。评估默认用这个。
-        /// 原因（公开数据集实测，夜间 Lab）：建图轨迹不是按「分片之间要有重叠」采的，101 条分成 23～33 个连通分量，
-        /// 只用主体会从图里去掉约 36% 的格子；质量筛选拿「别的会话」比磁场，而别的会话分在互相没对齐的分量里，
-        /// 101 条里 36 条整条被判不合格。两者量到的都是采集方式，而不是定位。
-        /// 云端会排除哪些会话见 BuiltMaps.offMain（hpass-eval 打印）；要量云端地图包本身用 .production
+        /// The fusion core of the same pipeline (same code): global offset solve + tag-anchored correction, **without** quality screening and
+        /// **without** excluding components disconnected from the main one (each component aligned on its own, not to each other). Evaluation uses this by default.
+        /// Reason (measured on a public dataset, nightly Lab): those survey tracks were not collected with overlap between pieces; 101 tracks form 23–33 components,
+        /// keeping only the main one drops about 36% of the cells; quality screening compares the field against other sessions, which sit in mutually unaligned components,
+        /// so 36 of 101 tracks fail entirely. Both measure the collection protocol, not positioning.
+        /// Which sessions the cloud excludes: BuiltMaps.offMain (printed by hpass-eval); use .production to measure the cloud package itself
         case fusion
-        /// 手机上「生成磁场图」那套：会话按顺序一个个加，每个只和已经加进去的数据对齐偏移（结果和顺序有关）
+        /// The phone's "build magnetic map": sessions added one by one, each aligned only to the data already added (result depends on order)
         case sequential
     }
 
     public struct BuiltMaps {
         public var field: MagneticFieldMap
         public var ble: BLEFingerprintMap?
-        /// Wi-Fi 指纹（只有 buildMaps 传 withWiFi 才建；会话里没有 wifi.csv 时为 nil）
+        /// Wi-Fi fingerprints (built only when buildMaps gets withWiFi; nil without wifi.csv in the sessions)
         public var wifi: WiFiFingerprintMap?
-        /// 进了磁场图的会话的建图说明（production：只有主体分量里合格的会话）
+        /// Build reports of sessions that went into the magnetic map (production: only passing sessions in the main component)
         public var reports: [SurveySessionReport]
-        /// 合格会话分成几个连通分量（sequential 恒为 1）
+        /// Number of connected components among passing sessions (always 1 for sequential)
         public var components: Int = 1
-        /// 质量筛选没通过、不用的会话（名字 + 原因；只有 production 做质量筛选）
+        /// Sessions that failed quality screening and are unused (name + reason; only production screens)
         public var rejected: [(name: String, reason: String)] = []
-        /// 质量合格但和主体连不上、磁场图没用的会话（只有 .production 会排除）
+        /// Passing sessions disconnected from the main component, unused by the field map (only .production excludes)
         public var magExcluded: [String] = []
-        /// 质量合格但不在主体分量里的会话（云端出图会排除的）
+        /// Passing sessions outside the main component (excluded by the cloud build)
         public var offMain: [String] = []
-        /// 三轴磁图 + 建图三轴样本（buildMaps 传 withVector 且是房间小图时才有）
+        /// 3-axis map + 3-axis survey samples (only when buildMaps gets withVector and it is a small room map)
         public var vector: VectorPrior?
     }
 
     public enum BuildError: Error { case noUsableSession }
 
-    /// 用建图会话生成磁场图 + 蓝牙指纹。默认和云端出图同一份流水线（见 MapBuild.production / .fusion 的区别），蓝牙指纹用合格会话
-    /// （含和主体连不上的）对齐后的轨迹和筛过的读数，和 hpass-build 一样。
-    /// - tagPositions: 标签位置表（hpass-build --tag-locations 同一份）；空 = 没有表
-    /// - withWiFi: 同时用各会话的 wifi.csv 建 Wi-Fi 指纹（位置取和蓝牙指纹同一条对齐好的轨迹）
+    /// Build the magnetic map + BLE fingerprints from survey sessions. By default the same pipeline as the cloud build (see MapBuild.production / .fusion); BLE fingerprints use the aligned tracks
+    /// and screened readings of passing sessions (including disconnected ones), as hpass-build does.
+    /// - tagPositions: tag location table (same as hpass-build --tag-locations); empty = none
+    /// - withWiFi: also build Wi-Fi fingerprints from each session's wifi.csv (positions from the same aligned track as BLE)
     public static func buildMaps(sessions: [URL], map: StoreMap, mode: MapBuild = .fusion,
                                  tagPositions: [String: Point2] = [:], withWiFi: Bool = false,
                                  withVector: Bool = false) throws -> BuiltMaps {
@@ -152,7 +152,7 @@ public enum SessionEvaluator {
                                   rejected: pb.quality.filter { !$0.kept }.map { ($0.name, $0.reason ?? "") },
                                   magExcluded: pb.magExcluded, offMain: pb.offMain)
             if withVector, map.crosses.isEmpty, map.width * map.height <= MagneticVectorField.maxAreaCm2 {
-                // 和 hpass-build 同一份：路线分段里放好位置的三轴样本 → 三轴磁图
+                // Same as hpass-build: positioned 3-axis samples from route segments → 3-axis map
                 let export = SurveySegmentExport.build(mapId: "eval", fusion: fusion, sessions: loaded, rigid: pb.rigid,
                                                        autoRigid: pb.autoRigid, segmentAuto: pb.segmentAuto, quality: pb.quality,
                                                        edits: nil, walkable: walkable(map), samePlaceBiases: pb.samePlaceBiases)
@@ -165,10 +165,10 @@ public enum SessionEvaluator {
         }
     }
 
-    /// 跟踪似然的地图标定（`TrackingCalibration`）：建图会话按下标奇偶分两折，一折建图、另一折沿自己的参考轨迹
-    /// （有 truth.csv 用它，没有用自己的锚点对齐）每 50 cm 取一次读数和图比，两折合起来标定。hpass-build 出图时同一份。
-    /// 会话不到 2 个、标不出来（窗口太少 / 图上没有米级信息）时 nil。
-    /// 计算量：多建两次图 + 每个建图会话回放一遍特征流水线（不跑定位），离线做，手机上不算。
+    /// Map calibration of the tracking likelihood (`TrackingCalibration`): survey sessions split into two folds by index parity; one fold builds the map, the other walks its own reference track
+    /// (truth.csv if present, otherwise aligned by its own anchors) comparing a reading every 50 cm with the map; both folds together calibrate. Same in hpass-build.
+    /// nil with fewer than 2 sessions or when it cannot be calibrated (too few windows / no metre-level information in the map).
+    /// Cost: two extra map builds + one feature-pipeline replay per survey session (no positioning); done offline, never on the phone.
     public static func trackingCalibration(sessions: [URL], map: StoreMap, mode: MapBuild = .fusion,
                                            tagPositions: [String: Point2] = [:]) -> TrackingCalibration.Result? {
         guard sessions.count >= 2 else { return nil }
@@ -187,7 +187,7 @@ public enum SessionEvaluator {
         return TrackingCalibration.calibrate(folds: folds)
     }
 
-    /// - Parameter rooms: 地图有单元（房间 / 走廊）时用房间约束版（墙挡住、门打通、带房间编号，见 `RoomGraph`）
+    /// - Parameter rooms: with units (rooms / corridors) in the map, use the room-constrained version (walls block, doors connect, room ids; see `RoomGraph`)
     public static func walkable(_ map: StoreMap, rooms: Bool = false) -> WalkableMap? {
         if rooms, map.crosses.isEmpty, let w = WalkableMap(roomsOf: map) { return w }
         if !map.crosses.isEmpty { return WalkableMap(crosses: map.crosses, widthCm: map.width, heightCm: map.height) }
@@ -197,7 +197,7 @@ public enum SessionEvaluator {
         return nil
     }
 
-    /// 读 truth.csv（t_ms,x_cm,y_cm）。没有返回 nil
+    /// Read truth.csv (t_ms,x_cm,y_cm). nil when absent
     static func loadTruth(_ dir: URL) -> [(tMs: Int64, p: Point2)]? {
         guard let text = try? String(contentsOf: dir.appendingPathComponent("truth.csv"), encoding: .utf8) else { return nil }
         let out = text.split(separator: "\n").dropFirst().compactMap { l -> (tMs: Int64, p: Point2)? in
@@ -208,10 +208,10 @@ public enum SessionEvaluator {
         return out.count > 1 ? out.sorted { $0.tMs < $1.tMs } : nil
     }
 
-    /// 回放一个测试会话：按时间顺序送 IMU、原始磁力计、蓝牙、ARKit 位姿，和参考轨迹比
-    /// 已知起点（`oracleStart`）跟踪用的配置：产品的跟踪配置档 + 命令行覆盖。冷启动收敛门只属于冷启动，
-    /// 这里总是关掉（就算命令行的覆盖打开了它）。
-    /// - headingKnown: 起点朝向已知（跟踪档的航向偏差按 10° 级先验撒）；false = 整圆（口袋 / 包里起步，手机-行走夹角未知）
+    /// Replay one test session: feed IMU, raw magnetometer, BLE and ARKit poses in time order and compare with the reference track
+    /// Config for tracking from a known start (`oracleStart`): the product's tracking profile + command-line overrides. The cold-start convergence gate belongs to cold start only
+    /// and is always off here (even if a command-line override turns it on).
+    /// - headingKnown: start heading known (tracking-tier heading offset spread with a ~10° prior); false = full circle (starting in a pocket / bag, phone-to-walking angle unknown)
     public static func oracleTrackingConfig(odometry: OdometrySource, headingKnown: Bool = true, mapAreaM2: Double? = nil,
                                             configure: ((inout MagneticConfig) -> Void)? = nil) -> MagneticConfig {
         var cfg = MagneticConfig.tracking(odometry: odometry, headingKnown: headingKnown, mapAreaM2: mapAreaM2)
@@ -220,29 +220,29 @@ public enum SessionEvaluator {
         return cfg
     }
 
-    /// 粒子滤波的运动从哪来
+    /// Where the particle filter's motion comes from
     public enum MotionSource: String {
-        /// 会话里的 arkit_pose.csv（ARKit 位姿，或公开数据集的合成漂移位姿）。默认，老行为
+        /// arkit_pose.csv in the session (ARKit poses, or synthetic drifting poses from a public dataset). Default, old behaviour
         case poses
-        /// 真实 IMU（imu.csv）走 FusionEngine 计步推算，配置和 App 实时定位页一致（`FusionEngine.live`，罗盘关）；
-        /// 推算位置的增量送粒子滤波（`ShadowLocalizer.odometryStep`），arkit_pose.csv 不用（可以只有表头）
+        /// Real IMU (imu.csv) through FusionEngine dead reckoning, configured like the app's live positioning page (`FusionEngine.live`, compass off);
+        /// increments of the dead-reckoned position drive the particle filter (`ShadowLocalizer.odometryStep`); arkit_pose.csv is unused (may contain only a header)
         case pdrIMU = "pdr-imu"
     }
 
-    /// 已知起点（`oracleStart`）时起步朝向怎么给
+    /// How the start heading is given with a known start (`oracleStart`)
     public enum StartHeading: String {
-        /// 真值轨迹前 1.5 m 的方向（hpass-replay 的做法）。等于假定手机-行走夹角 δ≈0：只对手持看屏的数据成立（公开 ILC）
+        /// Direction of the first 1.5 m of the truth track (as hpass-replay does). Assumes phone-to-walking angle δ≈0: only valid for hand-held reading data (public ILC)
         case truth
-        /// 不给朝向：粒子航向整圆撒开（口袋 / 包 / 摆臂等 δ 未知的携带方式；评估不能把真值航向漏给滤波器）
+        /// No heading: particle headings spread over the full circle (pocket / bag / swinging with unknown δ; evaluation must not leak the true heading to the filter)
         case unknown
     }
 
-    /// 回放时每个打分时刻的一行（hpass-eval --track-out → tools/lab/office_metrics.py）
+    /// One row per scoring time during replay (hpass-eval --track-out → office metrics script)
     public struct TrackPoint {
         public var tMs: Int64
-        /// 滤波器最新估计；nil = 还没有任何估计
+        /// Latest filter estimate; nil = no estimate yet
         public var estimate: Point2?
-        /// 有把握（App 会显示位置）
+        /// Confident (the app would show the position)
         public var converged: Bool
         public var uncertaintyCm: Double?
         public var reference: Point2
@@ -260,19 +260,19 @@ public enum SessionEvaluator {
         public var sequenceSearchIndex: Int?
         public var sequenceSearchPoses = 0
         public var sequenceSearchElapsedMs: Double?
-        /// 估计的房间（打开 reportRoom 时）和房间置信度
+        /// Estimated room (with reportRoom on) and room confidence
         public var roomId: String? = nil
         public var roomMass: Double = 0
-        /// 惯导引擎判的携带模式（`--carry-motion` 时；否则 unknown）
+        /// Carry mode from the inertial engine (with `--carry-motion`; otherwise unknown)
         public var carryMode: CarryMode = .unknown
-        /// 这一刻是静止冻结状态
+        /// Frozen as stationary at this moment
         public var frozen = false
-        /// 纯推算位置（`.pdrIMU`：惯导引擎的输出，已知起点时从真值起点、起步朝向出发；诊断用）
+        /// Pure dead-reckoned position (`.pdrIMU`: inertial engine output, from the true start and start heading when known; diagnostics)
         public var odometry: Point2? = nil
-        /// 滤波器报的置信度（诊断用）
+        /// Confidence reported by the filter (diagnostics)
         public var confidence: Double? = nil
-        /// 诊断（`SessionEvaluator.trackDiagnostics` 打开时才算，每拍多扫一遍粒子）：全部粒子的位置散布（cm）、
-        /// 航向偏差的圆周标准差（度）、步长比例的加权中位数 / 标准差
+        /// Diagnostics (computed only with `SessionEvaluator.trackDiagnostics`, one extra pass over particles per tick): position spread of all particles (cm),
+        /// circular standard deviation of heading offsets (degrees), weighted median / standard deviation of step scales
         public var spreadCm: Double? = nil
         public var headingSpreadDeg: Double? = nil
         /// Motion diagnostics for this particle prediction; nil on ticks without one.
@@ -282,38 +282,38 @@ public enum SessionEvaluator {
         public var wallMotionClass: String? = nil
         public var scaleMedian: Double? = nil
         public var scaleSigma: Double? = nil
-        /// 航向偏差的加权直方图（12 格，−180°…180°）
+        /// Weighted histogram of heading offsets (12 bins, −180°…180°)
         public var headingHistogram: [Double]? = nil
-        /// 全部粒子相对报的位置的加权 RMS 距离（cm）
+        /// Weighted RMS distance of all particles from the reported position (cm)
         public var spreadAroundEstimateCm: Double? = nil
-        /// 全部粒子的加权平均位置
+        /// Weighted mean position of all particles
         public var particleMean: Point2? = nil
-        /// 惯导引擎当前生效的步长 K（`.pdrIMU`；诊断用）
+        /// Step K currently in effect in the inertial engine (`.pdrIMU`; diagnostics)
         public var stepK: Double? = nil
     }
 
-    /// 逐点轨迹里带上粒子散布等诊断量（hpass-eval --diag-out）。默认关：每拍要多扫一遍粒子
+    /// Include particle-spread diagnostics in the per-point track (hpass-eval --diag-out). Off by default: one extra pass over particles per tick
     nonisolated(unsafe) public static var trackDiagnostics = false
-    /// 冷启动（真实计步）用罗盘：地图 +y 轴的罗盘方位（°，见 `MapBearingEstimator.estimateDeclination`）。
-    /// 仅旧档才用：惯导开罗盘、一半粒子信罗盘方向、一半整圆（MagneticEngine.makeColdStart）。nil = 不用
+    /// Compass for cold start (real step counting): compass bearing of map +y (°, see `MapBearingEstimator.estimateDeclination`).
+    /// Legacy profile only: the inertial engine uses the compass, half the particles trust the compass direction, half the full circle (MagneticEngine.makeColdStart). nil = unused
     nonisolated(unsafe) public static var coldCompassDeclinationDeg: Double?
-    /// 已知起点跟踪时也开罗盘（实验，hpass-eval --track-compass）：惯导按这个地图 +y 罗盘方位慢慢往罗盘拉。nil = 不用
+    /// Compass while tracking from a known start too (experimental, hpass-eval --track-compass): the inertial engine is slowly pulled towards this map +y compass bearing. nil = unused
     nonisolated(unsafe) public static var trackCompassDeclinationDeg: Double?
-    /// 已知起点时起点先验的散布（cm，实验，hpass-eval --start-spread）：模拟「从门口进店」（≈ 3 m）、「进店前 GPS 粗定位」（≈ 10 m）。
-    /// nil = 跟踪档的 `TrackingProfile.startSpreadCm`
+    /// Spread of the start prior with a known start (cm, experimental, hpass-eval --start-spread): simulates "entering at a door" (≈ 3 m) or "coarse GPS before entering" (≈ 10 m).
+    /// nil = the tracking profile's `TrackingProfile.startSpreadCm`
     nonisolated(unsafe) public static var oracleStartSpreadCm: Double?
 
-    /// `.pdrIMU` 回放用的惯导引擎：App 实时定位页同一份配置（`FusionEngine.live`，罗盘关），**不带通道约束**
-    /// （输出只当增量送粒子滤波，见 `FusionConfig.live`）。
+    /// Inertial engine for `.pdrIMU` replay: the same config as the app's live positioning page (`FusionEngine.live`, compass off), **without aisle constraints**
+    /// (its output only feeds increments to the particle filter, see `FusionConfig.live`).
     static func replayFusion(start: Point2, headingRad: Double, carryMotion: Bool, stepLengthScale: Double = 1,
                              mapAreaM2: Double? = nil) -> FusionEngine {
         FusionEngine.live(corridors: [], start: start, headingRad: headingRad, compass: false, stepLengthScale: stepLengthScale,
                           carryMotion: carryMotion, mapAreaM2: mapAreaM2)
     }
 
-    /// 视觉里程计标定步长 K 的回放（hpass-eval --carry-k --vio-k）：一个有 ARKit 位姿的会话（测绘，或开着摄像头增强的定位）
-    /// 按 App 的接法跑一遍——惯导引擎（携带运动模型）从 `initial` 学到的 K 开始，每个 ARKit 位姿配上最新的惯导输出位置喂
-    /// `StepScaleCalibrator.observeVisualOdometry`——返回结束时的分姿态 K 和更新次数。不跑粒子滤波，不用地图。
+    /// Replay of visual-odometry step-K calibration (hpass-eval --carry-k --vio-k): run a session with ARKit poses (survey, or positioning with camera assist)
+    /// wired as in the app: the inertial engine (carry motion model) starts from the K learned in `initial`; each ARKit pose is paired with the latest inertial position and fed to
+    /// `StepScaleCalibrator.observeVisualOdometry`. Returns the per-posture K at the end and the number of updates. No particle filter, no map.
     public static func learnStepScalesFromVIO(dir: URL, initial: [CarryMode: Double]) throws
         -> (scales: [CarryMode: Double], updates: Int, ratios: [Double]) {
         let s = try SurveySessionLoader.load(dir, requireAnchors: false)
@@ -325,7 +325,7 @@ public enum SessionEvaluator {
         var last: Point2?
         var pi = 0
         for x in s.imu {
-            // 这个 IMU 样本之前的 ARKit 位姿：配上当时最新的惯导位置
+            // ARKit poses before this IMU sample: pair each with the latest inertial position at that time
             while pi < s.poses.count, s.poses[pi].tMs <= x.tMs {
                 let p = s.poses[pi]
                 if let q = last, cal.observeVisualOdometry(tMs: p.tMs, ar: p.a, trackingNormal: p.normal, pdr: q, engine: f) != nil,
@@ -337,7 +337,7 @@ public enum SessionEvaluator {
         return (f.learnedStepScales, cal.vioUpdates, ratios)
     }
 
-    /// 真值轨迹从起点走出 `minCm` 后的方向（弧度，0 = 地图 +y，dx = sin）；走不出这么远返回 nil
+    /// Direction of the truth track after walking `minCm` from the start (radians, 0 = map +y, dx = sin); nil if it never gets that far
     static func truthHeading(_ ref: [(tMs: Int64, p: Point2)], minCm: Double = 150) -> Double? {
         guard let r0 = ref.first, let far = ref.first(where: { $0.p.distance(to: r0.p) >= minCm }) else { return nil }
         return atan2(far.p.x - r0.p.x, far.p.y - r0.p.y)
@@ -398,8 +398,8 @@ public enum SessionEvaluator {
                                 onSequenceAudit: ((Int64, Int64?, SequenceRetrievalAudit) -> Void)? = nil,
                                 vectorPrior: VectorPrior? = nil,
                                 onTrack: ((TrackPoint) -> Void)? = nil) throws -> EvalReport {
-        // 公开数据集基准 / 盲测会话：会话里有 truth.csv（t_ms,x_cm,y_cm）就直接当参考轨迹（位姿是合成的或根本没有，不能再对齐）；
-        // 这时不需要 anchors.csv（盲测机不建图、没有锚点）
+        // Public benchmark / blind sessions: a truth.csv (t_ms,x_cm,y_cm) in the session is the reference track directly (poses are synthetic or absent and cannot be aligned);
+        // no anchors.csv is needed then (blind-test phones do not build maps and have no anchors)
         if blindTrack && (motion != .pdrIMU || oracleStart || ble != nil || wifi != nil || !learnedStepScales.isEmpty) {
             throw BlindReplayError.requiresUnseededIMU
         }
@@ -411,8 +411,8 @@ public enum SessionEvaluator {
         let truth = skipReference ? nil : Self.loadTruth(dir)
         let s = try SurveySessionLoader.load(dir, requireAnchors: truth == nil && !skipReference,
                                              mapOriginOffsetCm: map.originOffsetCm, sensorOnly: blindTrack)
-        // 参考轨迹：这个会话自己的对齐结果（只用它的锚点和贴通道，不用磁场）；给了标签位置时再用标签锚定修正一遍
-        // （采集轨迹中途偏航时，不修正的参考本身就是错的）
+        // Reference track: this session's own alignment (its anchors and aisle snapping only, no field); corrected once more by tags when tag positions are given
+        // (when the survey track drifts mid-way, the uncorrected reference itself is wrong)
         let refB = SurveyMapBuilder(widthCm: map.width, heightCm: map.height, crosses: map.crosses)
         var ref = skipReference ? [] : (truth ?? refB.add(s).track)
         if !skipReference, truth == nil, let tp = refTagPositions, !map.crosses.isEmpty,
@@ -425,12 +425,12 @@ public enum SessionEvaluator {
             var lo = 0, hi = ref.count - 1
             guard hi > 0, t >= ref[0].tMs, t <= ref[hi].tMs else { return nil }
             while hi - lo > 1 { let m = (lo + hi) / 2; if ref[m].tMs <= t { lo = m } else { hi = m } }
-            return t - ref[lo].tMs > 300 ? nil : ref[lo].p  // 参考点比查询时刻旧 300 ms 以上就不算
+            return t - ref[lo].tMs > 300 ? nil : ref[lo].p  // ignore reference points more than 300 ms older than the query
         }
         let pdr = motion == .pdrIMU
         let mapAreaM2 = map.width * map.height / 10_000
-        // 冷启动配置档按地图外框面积取（和 App 实时定位页一样：小场地的搜索更强，见 SmallMapColdStart）；
-        // 已知起点下面马上换成跟踪档，不传（不多撒一遍冷启动粒子，随机数序列和原来一样）
+        // Cold-start profile by map bounding area (as on the app's live page: stronger search on small venues, see SmallMapColdStart);
+        // with a known start it is replaced by the tracking profile right below, so it is not passed (no extra cold-start particle spread; same random sequence as before)
         let sh = ShadowLocalizer(field: field, walkable: walkable, useRawMag: blindTrack || !s.raw.isEmpty, configure: configure, seed: seed,
                                 coldStartGate: coldStartGate, visualOdometry: !pdr,
                                 mapAreaM2: oracleStart || recoveryWarmStart ? nil : mapAreaM2)
@@ -450,14 +450,14 @@ public enum SessionEvaluator {
         sh.captureSequenceObservationTimes = onSequenceAudit != nil
         sh.bleMap = ble
         sh.crossCheckEnabled = crossCheck
-        // 真实计步：从 imu.csv 的陀螺和重力重新跑 FusionEngine.live，不读取 track.csv 的融合航向，
-        // 也不用 imu.csv 的 heading_deg 或四元数偏航。无罗盘冷启动从地图中心、相对航向 0 起步；
-        // 只有旧档可以启用磁罗盘和粒子航向先验。已知起点的真值起步朝向只用于 oracle 基准。
-        // - 通道约束关（corridors 空）：只用增量时，按随便给的绝对位置 / 航向投影到通道会把增量剪掉或冻住（评审）；
-        // - 起步朝向在参考轨迹的第一个点重新设：盲测会话里 IMU 比参考轨迹早开始（敲击、把手机放进口袋、转身起步），
-        //   这段预滚的偏航不能变成之后每一步的恒定航向误差（评审）。
-        // - carryMotion：携带无关的运动模型 + 粒子按携带模式重撒（App 同一套接法，见 docs/carry-motion.md）+ 步长 K 在线标定；
-        // - stationaryFreeze：惯导说没在动就算静止，在房间里静止够久冻结，连续走几步解冻（StationaryFreezeDetector）
+        // Real step counting: rerun FusionEngine.live from imu.csv gyro and gravity; the fused heading of track.csv is not read,
+        // nor heading_deg or quaternion yaw in imu.csv. Compass-free cold start begins at the map centre with relative heading 0;
+        // only the legacy profile may enable the magnetic compass and particle heading prior. A known start's true heading is only for the oracle benchmark.
+        // - Aisle constraints off (no corridors): with increments only, projecting onto aisles at an arbitrary absolute position / heading would clip or freeze them (review);
+        // - start heading is reset at the first reference point: in blind sessions the IMU starts before the reference (tapping, putting the phone in a pocket, turning to start),
+        //   and that pre-roll yaw must not become a constant heading error for every later step (review).
+        // - carryMotion: carry-independent motion model + particles re-spread by carry mode (wired as in the app) + online step-K calibration;
+        // - stationaryFreeze: still when the inertial engine says not moving; freeze after staying still long enough in a room, thaw after a few steps (StationaryFreezeDetector)
         var fusion: FusionEngine?
         var seedAt: (p: Point2, h: Double?)?
         let calibrator = StepScaleCalibrator()
@@ -501,19 +501,19 @@ public enum SessionEvaluator {
                 f.config.startupStrideAdaptation = startupStrideAdaptation
             }
             if carryMotion, let f = fusion {
-                // App 每次开始定位时恢复本机存的分模式 K（StepScaleStore → setLearnedStepScales）；评估默认空 = 第一次用
+                // The app restores the phone's stored per-mode K at every positioning start (StepScaleStore → setLearnedStepScales); evaluation defaults to empty = first use
                 if !learnedStepScales.isEmpty { f.setLearnedStepScales(learnedStepScales) }
-                // 参考轨迹开始之前的事件不重撒（已知起点的先验是在第一个参考点给的），到第一个参考点时补告知当前模式
+                // Events before the reference track starts do not re-spread (the known start prior is given at the first reference point); announce the current mode at the first reference point
                 let preserveHeading = f.config.walkingDirectionPDR
                 f.onCarryEvent = { ev in
                     if reachedRef { _ = sh.localizer.apply(ev, preserveHeading: preserveHeading) }
                 }
             }
         }
-        // 已知起点 + 已知朝向的「跟踪」模式（基准用，不含冷启动）：
-        // 用参考轨迹前 8 m 把位姿坐标系转到地图坐标系，粒子从真实起点出发。
-        // 配置用和实时定位页同一份跟踪配置档（MagneticConfig.tracking，按运动来源），起点撒开也一样
-        // （TrackingProfile.startSpreadCm），量到的就是产品的跟踪行为；命令行的 configure 照样最后套上
+        // "Tracking" mode with known start and heading (benchmark only, no cold start):
+        // rotate the pose frame into map coordinates with the first 8 m of the reference track; particles start at the true start.
+        // Use the same tracking profile as the live page (MagneticConfig.tracking, by motion source), with the same start spread
+        // (TrackingProfile.startSpreadCm), so the product's tracking behaviour is what is measured; command-line configure still applies last
         var poseRot = (c: 1.0, s: 0.0)
         if !pdr, oracleStart, let r0 = ref.first, let pi0 = s.poses.firstIndex(where: { $0.tMs >= r0.tMs }) {
             let a0 = s.poses[pi0].a
@@ -526,13 +526,13 @@ public enum SessionEvaluator {
                 sh.localizer.reset(start: r0.p, spreadCm: TrackingProfile.startSpreadCm, headingUnknown: false)
             }
         }
-        // Wi-Fi 冷启动（--wifi，只有 Android 能扫）：和已知起点不同时用
+        // Wi-Fi cold start (--wifi, Android only can scan): used when there is no known start
         var wifiScans: [WiFiScan] = []
         if let w = wifi, !oracleStart {
             sh.enableWiFi(w, odometry: odometry, configure: configure)
             wifiScans = WiFiScan.group(SurveySessionLoader.loadWiFi(dir))
         }
-        // 三轴冷启动：只在冷启动（不给起点）时接，PDR 原点任意、航向未知；核验过的三轴位姿一次性混进粒子
+        // 3-axis cold start: only for cold start (no start given); arbitrary PDR origin, unknown heading; a verified 3-axis pose is mixed into the particles once
         let vectorAssist: VectorColdStartAssist? = pdr && !oracleStart && warmStart == nil
             ? vectorPrior.flatMap { VectorColdStartAssist(prior: $0, map: map) } : nil
         if pdr && carryMotion { sh.localizer.config.carryModeAdaptive = true }
@@ -545,7 +545,7 @@ public enum SessionEvaluator {
         for x in s.raw { evs.append((x.tMs, 1, .raw(x.tMs, x.v))) }
         for x in bleSamples { evs.append((x.tMs, 2, .ble(x))) }
         for x in wifiScans { evs.append((x.tMs, 2, .wifi(x))) }
-        // 真实计步时位姿不推粒子（会话里可以只有表头）
+        // With real step counting, poses do not move particles (the session may contain only a header)
         if !pdr { for x in s.poses { evs.append((x.tMs, 3, .pose(x))) } }
         evs.sort { $0.0 != $1.0 ? $0.0 < $1.0 : $0.1 < $1.1 }
         let ev = LocalizationEvaluator()
@@ -558,7 +558,7 @@ public enum SessionEvaluator {
             if covered { refInMap += 1 }
             if covered && est.converged { inMapErr.append(est.position.distance(to: r)) }
         }
-        // 每个运动节拍（位姿 / 惯导输出）都写一行轨迹，滤波器这一拍没更新时用它最新的估计
+        // Write a track row at every motion tick (pose / inertial output); when the filter did not update this tick, use its latest estimate
         var auditedSequence = false
         func track(_ t: Int64, odometry: Point2? = nil, forcedReset: Bool = false,
                    positionChange: MagneticPositionChange? = nil, didUpdateLocalizer: Bool = false) {
@@ -629,7 +629,7 @@ public enum SessionEvaluator {
             switch e {
             case .imu(var x):
                 sh.imu(x, useCalibratedBeforeRaw: blindTrack)
-                // App 有偏置存档时喂惯导的磁场 = 原始 − 偏置（不是 iOS 校准值）
+                // When the app has a saved bias, the field fed to the inertial engine = raw − bias (not the iOS calibrated value)
                 if let b = sh.fixedBias, let r = lastRawV, abs(r.t - x.tMs) <= 30 {
                     x.mx = r.v.0 - b.0; x.my = r.v.1 - b.1; x.mz = r.v.2 - b.2
                 }
@@ -645,12 +645,12 @@ public enum SessionEvaluator {
                     track(out.tMs, odometry: out.position, forcedReset: true)
                     continue
                 }
-                // 参考轨迹开始之前（盲测会话：开始敲击、把手机放进口袋那几秒）的位移不推粒子：已知起点是参考轨迹的第一个点
+                // Displacement before the reference track starts (blind sessions: the seconds of tapping and pocketing the phone) does not move particles: the known start is the first reference point
                 if let r0 = ref.first, out.tMs < r0.tMs { lastFused = out.position; continue }
                 if !reachedRef {
                     reachedRef = true
                     if let s0 = seedAt {
-                        // 已知起点：在第一个参考点重新设起点和起步朝向（预滚的偏航不带进来）
+                        // Known start: reset the start and start heading at the first reference point (the pre-roll yaw is not carried over)
                         f.setInitialPosition(s0.p, headingRad: s0.h)
                         seedAt = nil
                         lastFused = s0.p
@@ -685,7 +685,7 @@ public enum SessionEvaluator {
                 let pa = Point2(p.a.x * poseRot.c - p.a.y * poseRot.s, p.a.x * poseRot.s + p.a.y * poseRot.c)
                 let est = sh.pose(a: pa, normal: p.normal, tMs: p.tMs)
                 if let est, let r = refAt(p.tMs) { score(est, r) }
-                // 位姿（只转了方向、没平移到地图）当「纯推算」给 --odo-out：诊断只用它的路程 / 位移比例
+                // Poses (rotated only, not translated into the map) as "pure dead reckoning" for --odo-out: diagnostics use only their path / displacement ratios
                 track(p.tMs, odometry: scaleDiagnostics ? pa : nil, positionChange: est?.positionChange,
                       didUpdateLocalizer: est != nil)
             }
@@ -712,20 +712,20 @@ public enum SessionEvaluator {
         return rep
     }
 
-    /// 诊断：测试会话里每走 `everyCm` 取一次实测特征（和定位用的同一条流水线），和地图在参考位置的值比。
-    /// 用来按「实际残差」标定跟踪档的观测噪声（见 MagneticConfig.trackingLikelihood）。只用有 truth.csv 的会话。
+    /// Diagnostics: in a test session, take the measured features every `everyCm` (same pipeline as positioning) and compare with the map at the reference position.
+    /// Used to calibrate the tracking profile's observation noise from actual residuals (see MagneticConfig.trackingLikelihood). Only sessions with truth.csv.
     public struct ResidualSample {
         public var tMs: Int64
         public var pathCm: Double
         public var feature: MagneticFeature
-        /// 地图在参考位置的均值 / 标准差；nil = 那里没数据
+        /// Mean / standard deviation of the map at the reference position; nil = no data there
         public var mean: MagneticFeature?
         public var sigma: MagneticFeature?
-        /// 参考位置（地图坐标，cm）
+        /// Reference position (map coordinates, cm)
         public var reference: Point2 = .zero
     }
 
-    /// - map: 给了时，没有 truth.csv 的会话（自采建图会话，留一法）用它自己的对齐结果（锚点 + 贴通道）当参考，和 evaluate 一样
+    /// - map: when given, sessions without truth.csv (own survey sessions, leave-one-out) use their own alignment (anchors + aisle snapping) as reference, as evaluate does
     public static func residualSamples(dir: URL, field: MagneticFieldMap, map: StoreMap? = nil, everyCm: Double = 50) throws -> [ResidualSample] {
         let truth = Self.loadTruth(dir)
         let s = try SurveySessionLoader.load(dir, requireAnchors: truth == nil, mapOriginOffsetCm: map?.originOffsetCm ?? .zero)

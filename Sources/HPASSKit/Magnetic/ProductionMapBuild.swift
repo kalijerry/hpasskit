@@ -1,26 +1,26 @@
 import Foundation
 
-/// 云端出图的整条磁场建图流水线（hpass-build 和评估 SessionEvaluator.buildMaps 共用同一份代码）：
+/// The whole cloud magnetic map building pipeline (hpass-build and evaluation SessionEvaluator.buildMaps share this code):
 ///
-/// 1. 第 1 遍融合：各会话原样对齐（起点 + 贴通道），解整体偏移；
-/// 2. 有标签位置表或货架标签时，TagTrajectoryCorrector 把每条轨迹拉向标签锚点；
-/// 3. 第 2 遍融合（带修正），SessionQualityGate 按 10 秒一段用标签 / 磁场（和别的会话比）检查，
-///    不合格的段丢掉，整体不可信或太短的会话整个不用；
-/// 4. 第 3 遍融合：只用合格的会话和合格的段；
-/// 5. 分成多个连通分量时（有的会话和主体重叠不够，整体偏移对不齐），磁场图只用主体（分量 0）重新融合，
-///    其余会话不进磁场图（它们的蓝牙读数照用）。
+/// 1. fusion pass 1: align each session as is (start + aisle snapping) and solve the overall offsets;
+/// 2. with a tag location table or shelf labels, TagTrajectoryCorrector pulls each track towards the tag anchors;
+/// 3. fusion pass 2 (with corrections); SessionQualityGate checks each 10-second piece with tags / magnetics (against other sessions),
+///    failing pieces are dropped, and sessions untrustworthy overall or too short are dropped entirely;
+/// 4. fusion pass 3: only qualifying sessions and pieces;
+/// 5. when split into several connected components (some sessions overlap the main body too little to align offsets), the field map is re-fused from the main body (component 0) only,
+///    and other sessions stay out of the field map (their Bluetooth readings are still used).
 ///
-/// 云端出图（ProductionOptions.cloud）每一步都做。评估默认关掉第 3 步的质量筛选和第 5 步的排除（见 ProductionOptions），
-/// 只留全局解偏移 + 标签修正；offMain 仍然列出云端会排除的会话。
+/// Cloud builds (ProductionOptions.cloud) do every step. Evaluation turns off step 3's quality screening and step 5's exclusion by default (see ProductionOptions),
+/// keeping only the global offset solve + tag correction; offMain still lists the sessions the cloud would exclude.
 extension MultiSessionFusion {
     public struct ProductionOptions {
-        /// SessionQualityGate 质量筛选（关掉 = 所有会话、所有段都用）
+        /// SessionQualityGate quality screening (off = every session and piece is used)
         public var qualityGate: Bool
-        /// 磁场图只用主体连通分量（关掉 = 各分量各自对齐后都留在图里，分量之间不对齐）
+        /// Field map uses only the main connected component (off = each component aligned on its own and all kept, without aligning components to each other)
         public var mainComponentOnly: Bool
-        /// 多遍互相对齐（SessionRegistration）：nil = 自动（没有通道中心线的地图才做；有通道的地图靠贴通道）
+        /// Multi-pass mutual alignment (SessionRegistration): nil = automatic (only for maps without aisle centre lines; maps with aisles rely on aisle snapping)
         public var registration: Bool?
-        /// 每段自动对齐（SegmentRefinement，在多遍整体对齐之后）：nil = 环境变量 HPASS_SEGMENT_REFINE=1 时做（试验中）
+        /// Per-segment automatic alignment (SegmentRefinement, after multi-pass alignment): nil = done when the environment variable HPASS_SEGMENT_REFINE=1 (experimental)
         public var segmentRefine: Bool?
         /// Experimental raw magnetometer bias fit from geometrically matched revisits.
         /// nil enables the fit only when HPASS_SAME_PLACE_BIAS=1.
@@ -31,49 +31,49 @@ extension MultiSessionFusion {
             self.segmentRefine = segmentRefine
             self.samePlaceBias = samePlaceBias
         }
-        /// hpass-build 出云端地图包用的
+        /// Used by hpass-build for cloud map packages
         public static let cloud = ProductionOptions()
     }
 
     public struct ProductionBuild {
-        /// 磁场图用的融合结果（只有主体分量的会话；只有一个分量时就是 all）
+        /// Fusion result used for the field map (only sessions of the main component; equals all when there is a single component)
         public var magnetic: Result
-        /// 第 3 遍融合结果：所有合格会话（含和主体连不上的），轨迹给蓝牙指纹、地图朝向用
+        /// Fusion pass 3 result: all qualifying sessions (including those not connected to the main body); tracks used for Bluetooth fingerprints and map orientation
         public var all: Result
-        /// 合格会话在输入里的下标（和 all.tracks / keptBLE 一一对应）
+        /// Input indices of qualifying sessions (one-to-one with all.tracks / keptBLE)
         public var keptIndices: [Int]
-        /// 合格会话的蓝牙读数（已按质量筛选去掉不合格的段）
+        /// Bluetooth readings of qualifying sessions (failing pieces removed by quality screening)
         public var keptBLE: [[BLESample]]
-        /// 质量合格但和主体连不上、磁场图没用的会话（不排除时为空）
+        /// Sessions that qualified but are not connected to the main body and were not used in the field map (empty when not excluding)
         public var magExcluded: [String]
-        /// 质量合格但不在主体分量里的会话（不管排不排除都列出来；云端出图会把它们排除在磁场图外）
+        /// Sessions that qualified but are outside the main component (listed whether or not excluded; cloud builds exclude them from the field map)
         public var offMain: [String]
-        /// 每个会话的质量筛选结果（qualityGate 关掉时为空）
+        /// Quality screening result per session (empty when qualityGate is off)
         public var quality: [SessionQualityGate.Report]
         public var corrections: [String: TagTrajectoryCorrector.Stats]
-        /// 第 3 遍融合的连通分量数
+        /// Number of connected components in fusion pass 3
         public var components: Int { all.components }
-        /// 质量筛选用的门（地图自愈并入实时记录时用同一套标准）
+        /// Gate used for quality screening (the same standard is used when map self-healing merges live recordings)
         public var gate: SessionQualityGate
-        /// 用上的货架标签观测次数
+        /// Number of shelf label observations used
         public var signObservations: Int
-        /// 多遍互相对齐的修正（会话名 → 修正；没做对齐时为空）
+        /// Multi-pass alignment corrections (session name → correction; empty when not aligned)
         public var registration: [String: SessionRegistration.Rigid] = [:]
-        /// 每遍实际用的自动对齐修正（和输入一一对应，没做为 nil；有手动摆过的段时只作用在没摆过的部分），看板导出分段用
+        /// Automatic alignment actually applied per pass (one-to-one with the input, nil when not done; with hand-placed segments it applies only to unplaced parts), for the dashboard segment export
         public var rigid: [SessionRegistration.Rigid?] = []
-        /// 不管手动摆放、整遍自动对齐的结果（看板「复位到自动对齐」用；没有手动摆放时和 rigid 一样）
+        /// Whole-pass automatic alignment regardless of manual placement (for the dashboard "reset to automatic"; same as rigid without manual placement)
         public var autoRigid: [SessionRegistration.Rigid?] = []
-        /// 每段自动对齐的结果（会话名 → 段修改，作用在原始位置上；没做为空）
+        /// Per-segment automatic alignment result (session name → segment edits applied to raw positions; empty when not done)
         public var segmentAuto: [String: [SurveySegments.Edit]] = [:]
         public var samePlaceBias: SamePlaceBiasCalibration.Report?
         /// Accepted device-frame biases by original input index. Reuse for segment export.
         public var samePlaceBiases: [Int: (Double, Double, Double)] = [:]
     }
 
-    /// 云端出图流水线（见类型说明）。没有合格会话时返回 nil（云端不出图）。
-    /// - ble / signs: 和 sessions 一一对应（缺的当空）
-    /// - tagPositions: 标签位置表（标签 id → 地图位置）；空 = 没有表
-    /// - options: 哪些步骤做（云端 = .cloud，全做）
+    /// Cloud map building pipeline (see the type description). Returns nil without qualifying sessions (the cloud builds no map).
+    /// - ble / signs: one-to-one with sessions (missing ones count as empty)
+    /// - tagPositions: tag location table (tag id → map position); empty = no table
+    /// - options: which steps to run (cloud = .cloud, all of them)
     public func buildProduction(_ inputSessions: [SurveySession], ble: [[BLESample]], signs: [[SignSample]] = [],
                                 tagPositions: [String: Point2] = [:], options: ProductionOptions = .cloud,
                                 edits: [String: SurveySegments.SessionEdits] = [:],
@@ -124,24 +124,24 @@ extension MultiSessionFusion {
                                 onAdmission: ((ProductionAdmission) -> Void)? = nil,
                                 onAllRejected: (([SessionQualityGate.Report]) -> Void)? = nil) -> ProductionBuild? {
         let n = sessions.count
-        // 采集时质量打分判为差的时段，蓝牙读数也不用（磁场样本在 SurveyMapBuilder.prepare 里丢）
+        // Bluetooth readings from periods the survey quality score marked bad are not used either (field samples are dropped in SurveyMapBuilder.prepare)
         let bleIn: [[BLESample]] = (0..<n).map { k in
             let b = k < ble.count ? ble[k] : []
             return sessions[k].qualityDrops.isEmpty ? b : b.filter { !sessions[k].qualityDropped($0.tMs) }
         }
         func bleOf(_ k: Int) -> [BLESample] { bleIn[k] }
-        // 手动分段修改（看板上拖过 / 删过的段，见 SurveySegments）：每遍融合都套上
+        // Manual segment edits (segments dragged / deleted on the dashboard, see SurveySegments): applied in every fusion pass
         var ed: [SurveySegments.SessionEdits?] = sessions.map { edits[$0.name] }
-        // 第 1 遍：各会话原样对齐
+        // Pass 1: align each session as is
         var r1 = fuse(sessions, edits: ed)
-        // 多遍互相对齐：按磁场 + 可走区域微调每遍的位置和朝向（见 SessionRegistration），之后每遍融合都套上
+        // Multi-pass alignment: fine-tune each pass's position and heading by magnetics + walkable area (see SessionRegistration), applied in every later fusion pass
         var rigid: [SessionRegistration.Rigid?] = Array(repeating: nil, count: n)
         var autoRigid = rigid
         var segmentAuto: [String: [SurveySegments.Edit]] = [:]
         var registration: [String: SessionRegistration.Rigid] = [:]
         if options.registration ?? map.crosses.isEmpty, n > 0 {
             let reg = SessionRegistration(widthCm: map.width, heightCm: map.height, walkable: SessionEvaluator.walkable(map))
-            // pins：手动摆过的段固定不动（当参考），其余部分照常自动对齐
+            // pins: hand-placed segments stay fixed (as reference); the rest is aligned automatically as usual
             func solve(_ r: Result, pins: Bool) -> [SessionRegistration.Rigid?] {
                 var input: [SessionRegistration.Session] = []
                 var owner: [Int] = []
@@ -149,7 +149,7 @@ extension MultiSessionFusion {
                     let isPinned: (Int64) -> Bool = { t in pins && ed[k]?.pinned(t) != nil }
                     let pinned = ss.filter { isPinned($0.tMs) }
                     let free = ss.filter { !isPinned($0.tMs) }
-                    // 路上定过位置的遍（起点之外还有 reanchor）不整体挪，只当参考
+                    // Passes positioned along the way (reanchors beyond the start) are not moved as a whole; they only serve as reference
                     input.append(.init(name: sessions[k].name, samples: free.map { ($0.p, $0.f, $0.tMs) },
                                        fixed: SessionRegistration.Session.isMultiplyAnchored(sessions[k].anchors))); owner.append(k)
                     if !pinned.isEmpty { input.append(.init(name: sessions[k].name + "#pinned", samples: pinned.map { ($0.p, $0.f, $0.tMs) }, fixed: true)); owner.append(-1) }
@@ -159,7 +159,7 @@ extension MultiSessionFusion {
                 return out
             }
             rigid = solve(r1, pins: true)
-            // 看板「复位到自动对齐」要知道没手动摆的话自动对齐会放在哪：有摆过的段时另外不带手动位置解一遍（只给看板用）
+            // The dashboard "reset to automatic" needs to know where automatic alignment would put things without manual placement: with placed segments, solve once more without them (dashboard only)
             if ed.contains(where: { $0?.hasPinned == true }) {
                 let delOnly = ed.map { $0.map { SurveySegments.SessionEdits(edits: $0.edits.filter(\.isDeleted)) } }
                 autoRigid = solve(fuse(sessions, edits: delOnly), pins: false)
@@ -168,7 +168,7 @@ extension MultiSessionFusion {
             }
             for (k, r) in rigid.enumerated() { if let r { registration[sessions[k].name] = r } }
             if !registration.isEmpty { r1 = fuse(sessions, rigid: rigid, edits: ed) }
-            // 每段自动对齐：在整遍对齐之后，每段再细调一点（相邻段首尾相接），结果当成「自动摆放」的段修改套上
+            // Per-segment automatic alignment: after whole-pass alignment, fine-tune each segment a little (consecutive segments joined end to end), applied as "automatically placed" segment edits
             if options.segmentRefine ?? (ProcessInfo.processInfo.environment["HPASS_SEGMENT_REFINE"] == "1") {
                 var pieces: [SegmentRefinement.Piece] = []
                 for (k, ss) in r1.samples.enumerated() {
@@ -184,7 +184,7 @@ extension MultiSessionFusion {
                 let moves = SegmentRefinement(walkable: SessionEvaluator.walkable(map)).solve(pieces)
                 var added: [Int: [SurveySegments.Edit]] = [:]
                 for (i, pc) in pieces.enumerated() where !pc.fixed && !moves[i].isIdentity {
-                    // 原始位置 → 整遍对齐 → 这段的细调，合成一个（转角 + 平移，pivot 0）
+                    // Raw position → whole-pass alignment → this segment's fine-tuning, combined into one (rotation + translation, pivot 0)
                     let r = rigid[pc.session], mv = moves[i]
                     func f(_ p: Point2) -> Point2 { mv.apply(r?.apply(p) ?? p) }
                     let o = f(.zero)
@@ -198,7 +198,7 @@ extension MultiSessionFusion {
                 }
             }
         }
-        // 货架标签：每条换成「人应该在那段货架前」的区域
+        // Shelf labels: each becomes the region "the person should be in front of that shelf section"
         let shelfSigns = ShelfSigns(map: map, walkable: SessionEvaluator.walkable(map))
         let signObs: [[TagTrajectoryCorrector.SignObservation]] = (0..<n).map { k in
             (k < signs.count ? signs[k] : []).compactMap { x in
@@ -211,7 +211,7 @@ extension MultiSessionFusion {
             }
         }
         let nSigns = signObs.reduce(0) { $0 + $1.count }
-        // 标签锚定修正
+        // Tag-anchored correction
         var corrections: [((Int64) -> Point2)?] = Array(repeating: nil, count: n)
         var corrStats: [String: TagTrajectoryCorrector.Stats] = [:]
         if (!tagPositions.isEmpty || nSigns > 0) && !map.crosses.isEmpty {
@@ -223,14 +223,14 @@ extension MultiSessionFusion {
             }
         }
         let gate = SessionQualityGate(tagPositions: tagPositions)
-        if map.crosses.isEmpty { gate.minPathCm = 500; gate.minGoodSamples = 150 }   // 房间小，走几米就够
+        if map.crosses.isEmpty { gate.minPathCm = 500; gate.minGoodSamples = 150 }   // rooms are small; a few metres are enough
         var quality: [SessionQualityGate.Report] = []
         var filters: [((Int64) -> Bool)?] = []
         var keepIdx: [Int] = []
         if !options.qualityGate {
             filters = Array(repeating: nil, count: n); keepIdx = Array(0..<n)
         } else {
-        // 第 2 遍：带修正对齐，做质量检查
+        // Pass 2: aligned with corrections, quality check
         let r2 = fuse(sessions, corrections: corrections, rigid: rigid, edits: ed)
         for (k, s) in sessions.enumerated() {
             let others = MagneticFieldBuilder(widthCm: map.width, heightCm: map.height, cellCm: cellCm)
@@ -243,9 +243,9 @@ extension MultiSessionFusion {
             if let keep = v.keep { filters.append(keep); keepIdx.append(k) }
         }
         }
-        // 全部没过：把各会话的筛选结果交给调用方（云端建图要打印出来，不然只看到「没有合格的会话」）
+        // Nothing passed: hand each session's screening result to the caller (cloud builds print it; otherwise all you see is "no qualifying sessions")
         guard !keepIdx.isEmpty else { onAllRejected?(quality); return nil }
-        // 第 3 遍：只用合格的会话和合格的段
+        // Pass 3: only qualifying sessions and pieces
         let keptCorr = keepIdx.map { corrections[$0] }
         let keptRigid = keepIdx.map { rigid[$0] }
         let keptEd = keepIdx.map { ed[$0] }
@@ -253,7 +253,7 @@ extension MultiSessionFusion {
         func finish(_ input: [SurveySession], reusing previous: Result? = nil) -> ProductionBuild {
             let kept = keepIdx.map { input[$0] }
             let all = previous ?? fuse(kept, filters: filters, corrections: keptCorr, rigid: keptRigid, edits: keptEd)
-            // 和主体连不上的会话：整体偏移对不齐（可能差 10～16 µT），磁场图只用主体（分量 0）
+            // Sessions not connected to the main body: overall offsets cannot be aligned (may differ by 10–16 µT); the field map uses only the main body (component 0)
             var magnetic = all
             let offMain = all.sessions.filter { $0.component != 0 }.map(\.name)
             var excluded: [String] = []
@@ -268,7 +268,7 @@ extension MultiSessionFusion {
                                    registration: registration, rigid: rigid, autoRigid: autoRigid, segmentAuto: segmentAuto)
         }
         onAdmission?(ProductionAdmission(filters: filters, indices: keepIdx, rebuild: { finish($0) }))
-        // 没筛、没修正时第 3 遍和第 1 遍一样，直接用
+        // Without screening or corrections, pass 3 equals pass 1; reuse it
         return finish(sessions, reusing: !options.qualityGate && corrStats.isEmpty ? r1 : nil)
     }
 }

@@ -1,10 +1,10 @@
 import Foundation
 import HPASSKit
 
-/// 合成一个小房间 + 几段走过的会话（写成真实的会话目录），测房间地图（没有通道）上的建图和测试评估。
-/// 只用公开接口，所以临时可执行目标也能直接用这个文件。
+/// Synthesise a small room + a few walked sessions (written as real session directories) to test build and evaluation on room maps (no corridors).
+/// Uses only public API, so a temporary executable target can use this file directly.
 enum SyntheticRoom {
-    /// 6 m × 5 m 的房间，一张 1 m × 1 m 的桌子
+    /// A 6 m × 5 m room with a 1 m × 1 m desk
     static func map() throws -> StoreMap {
         var inp = RoomMapBuilder.Input()
         inp.walls = [
@@ -14,16 +14,16 @@ enum SyntheticRoom {
             .init(category: "wall", center: Point2(6, 2.5), width: 5, depth: 0, height: 2.6, yaw: -.pi / 2),
         ]
         inp.objects = [.init(category: "table", center: Point2(4.5, 3.5), width: 1, depth: 1, height: 0.75, yaw: 0)]
-        return try RoomMapBuilder.build(inp, name: "合成房间").map
+        return try RoomMapBuilder.build(inp, name: "Synthetic room").map
     }
 
-    /// 地图坐标（cm）处的磁场（设备平放不转，设备系 = 世界系）
+    /// Field at map coordinates (cm) (device flat and not rotating, device frame = world frame)
     static func field(_ p: Point2) -> (Double, Double, Double) {
         (20 + 8 * sin(p.x / 90) + 5 * cos(p.y / 70), 5 + 6 * sin(p.y / 80 + p.x / 200), -43 + 7 * sin(p.x / 110 + p.y / 95))
     }
 
-    /// 路线：第一段要沿 +y 直走 1.5 m 以上（设朝向用），然后按 waypoints 折线走。
-    /// magOffset：这个会话整体的磁场偏移（µT，设备系 = 世界系）。加在校准磁场上：原始减去估出的偏置后，特征里就整体差这么多
+    /// Route: the first leg goes straight along +y for at least 1.5 m (to set the heading), then follows the waypoints polyline.
+    /// magOffset: this session's overall field offset (µT, device frame = world frame). Added to the calibrated field: after subtracting the estimated bias from raw, the features differ by exactly this much
     static func writeSession(_ dir: URL, waypoints: [Point2], phi: Double = 0.6, speed: Double = 100,
                              magOffset: (Double, Double, Double) = (0, 0, 0)) throws {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -32,7 +32,7 @@ enum SyntheticRoom {
             let d = p - p0, c = cos(-phi), s = sin(-phi)
             return Point2(a0.x + d.x * c - d.y * s, a0.y + d.x * s + d.y * c)
         }
-        var pts: [Point2] = []                                   // 10 ms 一个点
+        var pts: [Point2] = []                                   // one point per 10 ms
         for i in 1..<waypoints.count {
             let a = waypoints[i - 1], b = waypoints[i]
             let n = max(Int(a.distance(to: b) / speed * 100), 1)
@@ -57,7 +57,7 @@ enum SyntheticRoom {
         try anchors.write(to: dir.appendingPathComponent("anchors.csv"), atomically: true, encoding: .utf8)
     }
 
-    /// 建图路线：竖着来回扫（x = 200…600，每 100 cm 一趟）
+    /// Build route: vertical sweeps back and forth (x = 200…600, one pass every 100 cm)
     static var buildRoute: [Point2] {
         var w = [Point2(200, 150)]
         for (i, x) in stride(from: 200.0, through: 600, by: 100).enumerated() {
@@ -68,7 +68,7 @@ enum SyntheticRoom {
         return w
     }
 
-    /// 测试路线：先竖着走 1 m，再横着扫（和建图路线不同）
+    /// Test route: 1 m vertical first, then horizontal sweeps (different from the build route)
     static var testRoute: [Point2] {
         var w = [Point2(250, 150), Point2(250, 250)]
         for (i, y) in stride(from: 250.0, through: 450, by: 100).enumerated() {
@@ -79,7 +79,7 @@ enum SyntheticRoom {
         return w
     }
 
-    /// 建图 + 评估，返回报告
+    /// Build + evaluate, return the report
     static func run() throws -> (EvalReport, StoreMap) {
         let map = try Self.map()
         let root = FileManager.default.temporaryDirectory.appendingPathComponent("synroom_\(UUID().uuidString)")

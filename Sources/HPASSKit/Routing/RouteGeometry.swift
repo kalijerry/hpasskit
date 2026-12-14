@@ -1,27 +1,27 @@
 import Foundation
 
-// MARK: - 坐标约定（全局，务必遵守）
+// MARK: - Coordinate conventions (global, must be followed)
 //
-// 场地地图使用 **屏幕坐标系**：+x 向右，+y **向下**，单位厘米（cm）。
-// 在该约定下，二维叉积 v1 × v2 = v1.x*v2.y - v1.y*v2.x 的符号含义为：
-//   叉积 > 0  →  从 v1 转向 v2 是 **右转**（正角度 = 右转）
-//   叉积 < 0  →  左转
-// 推导：朝向 d 的“右手侧”为 d 旋转 +90°，即 (x, y) → (-y, x)；
-//       例如朝向 (1,0)（屏幕上向右）其右侧为 (0,1)（屏幕上向下），与直觉一致。
-// 角度一律用 atan2(cross, dot) 得到 (-180°, 180°] 的带符号转角。
+// Venue maps use **screen coordinates**: +x right, +y **down**, in centimetres (cm).
+// Under this convention the sign of the 2D cross product v1 × v2 = v1.x*v2.y - v1.y*v2.x means:
+//   cross > 0  →  turning from v1 to v2 is a **right turn** (positive angle = right)
+//   cross < 0  →  left turn
+// Derivation: the "right-hand side" of heading d is d rotated by +90°, i.e. (x, y) → (-y, x);
+//       e.g. heading (1,0) (right on screen) has (0,1) (down on screen) on its right, as expected.
+// Angles always come from atan2(cross, dot), a signed turn in (-180°, 180°].
 //
-// 货架 ShelfRect：先取以 (x,y) 为中心、width×height 的轴对齐矩形，再绕中心旋转
-// rotation 度。局部轴：u = (cos r, sin r) 对应 width 方向，v = (-sin r, cos r)
-// 对应 height 方向（标准二维旋转矩阵的两列）。
+// Shelf ShelfRect: take the axis-aligned width×height rectangle centred at (x,y), then rotate it about the centre
+// by rotation degrees. Local axes: u = (cos r, sin r) along width, v = (-sin r, cos r)
+// along height (the two columns of the standard 2D rotation matrix).
 
-/// 纯几何工具（命名空间，无模块级自由函数）。
+/// Pure geometry helpers (a namespace, no module-level free functions).
 enum RouteGeometry {
 
     static let eps = 1e-9
 
-    // MARK: 点 / 线段
+    // MARK: Points / segments
 
-    /// 点到线段的垂足投影（参数 t 已截断到 [0,1]）。退化线段返回端点本身。
+    /// Perpendicular projection of a point onto a segment (t clamped to [0,1]). A degenerate segment returns its end point.
     static func project(_ p: Point2, onto a: Point2, _ b: Point2) -> (point: Point2, t: Double, distance: Double) {
         let ab = b - a
         let len2 = ab.dot(ab)
@@ -34,28 +34,28 @@ enum RouteGeometry {
         return (q, t, p.distance(to: q))
     }
 
-    /// 点到线段距离。
+    /// Distance from a point to a segment.
     static func distance(_ p: Point2, toSegment a: Point2, _ b: Point2) -> Double {
         project(p, onto: a, b).distance
     }
 
-    /// 入向 v1 → 出向 v2 的带符号转角（度）。屏幕坐标下正值 = 右转。
+    /// Signed turn angle (degrees) from incoming v1 to outgoing v2. Positive = right turn in screen coordinates.
     static func signedTurnDeg(_ v1: Point2, _ v2: Point2) -> Double {
         if v1.length <= eps || v2.length <= eps { return 0.0 }
         return atan2(v1.cross(v2), v1.dot(v2)) * 180.0 / Double.pi
     }
 
-    // MARK: 线段求交（精确解析法 + 容差）
+    // MARK: Segment intersection (exact analytic + tolerance)
 
-    /// 求两条通道中心线之间需要“打断”的连接点。
+    /// Finds the junction points where two aisle centre lines must be "split".
     ///
-    /// 做法（标准线段求交）：
-    /// - **非平行**：解 a1 + t·r = b1 + u·s，把 t、u 截断到 [0,1] 后比较两点距离；
-    ///   距离 ≤ tolerance 即视为相交（含 T 形接触、端点接触），返回中点作为代表点。
-    /// - **平行且共线**：按 a 的参数轴求重叠区间，返回区间两端点（重叠的共线通道会连通）。
-    /// - **仅平行不共线**：返回空集合 —— 绝不产生虚假连接。
+    /// Method (standard segment intersection):
+    /// - **Not parallel**: solve a1 + t·r = b1 + u·s, clamp t and u to [0,1] and compare the two points' distance;
+    ///   distance ≤ tolerance counts as intersecting (including T contacts and end-point contacts), returning the midpoint as representative.
+    /// - **Parallel and collinear**: compute the overlap interval on a's parameter axis and return its two ends (overlapping collinear aisles connect).
+    /// - **Parallel, not collinear**: return the empty set; never create false connections.
     ///
-    /// 不对坐标做取整，容差只用于判定，不用于量化。
+    /// Coordinates are never rounded; the tolerance is only used for decisions, not for quantization.
     static func junctions(_ a1: Point2, _ a2: Point2,
                           _ b1: Point2, _ b2: Point2,
                           tolerance tol: Double) -> [Point2] {
@@ -68,7 +68,7 @@ enum RouteGeometry {
         let denom = r.cross(s)
         let scale = (rLen2 * sLen2).squareRoot()
         if abs(denom) > 1e-12 * max(scale, 1.0) {
-            // 非平行
+            // Not parallel
             let qp = b1 - a1
             var t = qp.cross(s) / denom
             var u = qp.cross(r) / denom
@@ -82,19 +82,19 @@ enum RouteGeometry {
             return []
         }
 
-        // 平行：先判断是否共线（点到**直线**的距离）
+        // Parallel: first check collinearity (distance from point to **line**)
         let nLen = rLen2.squareRoot()
         let d1 = abs((b1 - a1).cross(r)) / nLen
         let d2 = abs((b2 - a1).cross(r)) / nLen
         if d1 > tol || d2 > tol { return [] }
 
-        // 共线：在 a 的参数轴上求重叠区间
+        // Collinear: overlap interval on a's parameter axis
         let tb1 = (b1 - a1).dot(r) / rLen2
         let tb2 = (b2 - a1).dot(r) / rLen2
         let lo = max(0.0, min(tb1, tb2))
         let hi = min(1.0, max(tb1, tb2))
         let tolT = tol / nLen
-        if lo > hi + tolT { return [] }     // 共线但不重叠
+        if lo > hi + tolT { return [] }     // collinear but not overlapping
         let c = min(lo, hi)
         let d = max(lo, hi)
         var out: [Point2] = [a1 + r * c]
@@ -102,14 +102,14 @@ enum RouteGeometry {
         return out
     }
 
-    /// 射线 o + t·dir（t ≥ 0）与线段 [a, b] 的交点参数 t；不相交返回 nil。
+    /// Parameter t of the intersection of ray o + t·dir (t ≥ 0) with segment [a, b]; nil when they do not intersect.
     static func rayHit(_ o: Point2, _ dir: Point2, _ a: Point2, _ b: Point2) -> Double? {
         let s = b - a
         let dLen = dir.length
         let sLen = s.length
         if dLen <= eps || sLen <= eps { return nil }
         let denom = dir.cross(s)
-        if abs(denom) <= 1e-12 * max(dLen * sLen, 1.0) { return nil }   // 平行
+        if abs(denom) <= 1e-12 * max(dLen * sLen, 1.0) { return nil }   // parallel
         let qp = a - o
         let t = qp.cross(s) / denom
         let u = qp.cross(dir) / denom
@@ -117,9 +117,9 @@ enum RouteGeometry {
         return max(t, 0.0)
     }
 
-    // MARK: 旋转矩形（货架）
+    // MARK: Rotated rectangles (shelves)
 
-    /// 货架局部轴：u 对应 width 方向，v 对应 height 方向。均为单位向量。
+    /// Shelf local axes: u along width, v along height. Both unit vectors.
     static func rectAxes(rotationDeg: Double) -> (u: Point2, v: Point2) {
         let r = rotationDeg * Double.pi / 180.0
         let c = cos(r)
@@ -127,7 +127,7 @@ enum RouteGeometry {
         return (Point2(c, s), Point2(-s, c))
     }
 
-    /// 四角，多边形顺序（局部 --、+-、++、-+）。
+    /// Four corners in polygon order (local --, +-, ++, -+).
     static func rectCorners(center: Point2, width: Double, height: Double, rotationDeg: Double) -> [Point2] {
         let axes = rectAxes(rotationDeg: rotationDeg)
         let hw = width * 0.5
@@ -138,7 +138,7 @@ enum RouteGeometry {
                 center + axes.u * (-hw) + axes.v * hh]
     }
 
-    /// 旋转矩形包含判定：把点变换到局部坐标后比较半边长（margin 为外扩量 cm）。
+    /// Rotated rectangle containment: transform the point to local coordinates and compare with the half sides (margin = outward growth in cm).
     static func rectContains(_ p: Point2, center: Point2, width: Double, height: Double,
                              rotationDeg: Double, margin: Double) -> Bool {
         let axes = rectAxes(rotationDeg: rotationDeg)
@@ -162,9 +162,9 @@ enum RouteGeometry {
         return abs(x * dy - y * dx) <= hw * abs(dy) + hh * abs(dx)
     }
 
-    // MARK: 投影到路线折线
+    // MARK: Projection onto the route polyline
 
-    /// 把位置投影到路线折线上：取最近线段，距离并列时取**下标更小**的线段（保证确定性）。
+    /// Projects a position onto the route polyline: the nearest segment, with ties going to the **lower index** (deterministic).
     static func project(_ p: Point2, onRoute route: Route) -> RouteProjection {
         guard let first = route.nodes.first else {
             return RouteProjection(point: p, segmentIndex: 0, chainage: 0.0, distance: 0.0)
@@ -195,14 +195,14 @@ enum RouteGeometry {
     }
 }
 
-/// 位置在路线折线上的投影结果。
+/// Projection of a position onto the route polyline.
 struct RouteProjection {
-    /// 垂足点
+    /// Foot of the perpendicular
     var point: Point2
-    /// 所在线段下标（nodes[i] → nodes[i+1]）
+    /// Segment index (nodes[i] → nodes[i+1])
     var segmentIndex: Int
-    /// 沿路线里程（cm）
+    /// Distance along the route (cm)
     var chainage: Double
-    /// 横向偏离（cm）
+    /// Lateral offset (cm)
     var distance: Double
 }

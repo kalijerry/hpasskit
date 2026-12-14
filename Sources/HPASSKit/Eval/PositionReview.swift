@@ -1,22 +1,22 @@
 import Foundation
 
-/// 视觉复核：以视觉定位为真值，统计地磁混合定位的误差。
+/// Visual review: error of hybrid magnetic positioning with visual positioning as ground truth.
 ///
-/// 真值来自同一部手机的 ARKit：带视觉特征地图启动、认出房间并且位姿稳定之后，相机位置经房间扫描时存的
-/// 「ARKit → 地图」变换就是地图上的绝对位置（厘米级）。复核时视觉位置**不喂给**定位，只当裁判。
-/// 采样由调用方节流（App 里 5 Hz）；这里只做累计和统计，和 tools/collection_eval.py 的 review 汇总同一口径。
+/// Truth comes from the same phone's ARKit: started with a visual feature map, once it recognizes the room and the pose is stable, the camera position via the
+/// "ARKit → map" transform saved at room-scan time is the absolute map position (centimetre level). During review the visual position is **not fed** to positioning; it is only the referee.
+/// Sampling is throttled by the caller (5 Hz in the App); this only accumulates and summarizes, with the same definitions as the review summary in tools/collection_eval.py.
 public struct PositionReviewStats: Equatable {
-    /// 每个有真值、也有定位估计的样本的误差（cm）
+    /// Error (cm) of each sample that has both truth and a position estimate
     public private(set) var errorsCm: [Double] = []
-    /// 其中定位自认有把握（converged）时的误差
+    /// Errors while positioning considered itself confident (converged)
     public private(set) var convergedErrorsCm: [Double] = []
-    /// 有真值的样本数（含定位还没有估计的）
+    /// Number of samples with truth (including those where positioning has no estimate yet)
     public private(set) var truthSamples = 0
     public private(set) var firstTruthMs: Int64?
     public private(set) var lastTruthMs: Int64?
-    /// 误差第一次连续 `settleMs` 都在 2 m 内的开始时刻
+    /// Start time of the first run where the error stays within 2 m for `settleMs`
     public private(set) var settledAtMs: Int64?
-    /// 最后一个样本的误差（没有估计时为 nil）
+    /// Error of the last sample (nil without an estimate)
     public private(set) var lastErrorCm: Double?
     private var within2Since: Int64?
 
@@ -25,7 +25,7 @@ public struct PositionReviewStats: Equatable {
 
     public init() {}
 
-    /// 加一个样本，返回这一刻的误差（没有估计时 nil）。
+    /// Adds a sample and returns the error at this moment (nil without an estimate).
     @discardableResult
     public mutating func add(tMs: Int64, truth: Point2, estimate: Point2?, converged: Bool) -> Double? {
         truthSamples += 1
@@ -55,18 +55,18 @@ public struct PositionReviewStats: Equatable {
     public var p90Cm: Double? { Self.percentile(errorsCm, 0.9) }
     public var maxCm: Double? { errorsCm.max() }
     public var convergedMedianCm: Double? { Self.percentile(convergedErrorsCm, 0.5) }
-    /// 有真值的时刻里，定位有估计的比例
+    /// Fraction of moments with truth where positioning has an estimate
     public var estimateShare: Double? { truthSamples > 0 ? Double(errorsCm.count) / Double(truthSamples) : nil }
     public func withinShare(_ cm: Double) -> Double? {
         errorsCm.isEmpty ? nil : Double(errorsCm.filter { $0 <= cm }.count) / Double(errorsCm.count)
     }
-    /// 从第一次有真值到误差稳定在 2 m 内用了几秒（还没稳定过为 nil）
+    /// Seconds from the first truth to the error settling within 2 m (nil if it never settled)
     public var secondsToSettle: Double? {
         guard let a = firstTruthMs, let b = settledAtMs else { return nil }
         return Double(b - a) / 1000
     }
 
-    /// 写进 meta.json 的摘要（单位米 / 比例），键名和 collection_eval.py 的 review_* 字段一致
+    /// Summary written to meta.json (metres / fractions); key names match the review_* fields of collection_eval.py
     public func summary() -> [String: Any] {
         var d: [String: Any] = ["samples": count, "truth_samples": truthSamples]
         func m(_ v: Double?) -> Double? { v.map { ($0 / 100 * 100).rounded() / 100 } }
@@ -82,7 +82,7 @@ public struct PositionReviewStats: Equatable {
         return d
     }
 
-    /// 线性插值百分位（和 collection_eval.py 的 pct、numpy 默认一致）
+    /// Linearly interpolated percentile (same as pct in collection_eval.py and the numpy default)
     public static func percentile(_ xs: [Double], _ p: Double) -> Double? {
         guard !xs.isEmpty else { return nil }
         let s = xs.sorted()

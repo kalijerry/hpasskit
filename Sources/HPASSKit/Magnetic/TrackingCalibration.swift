@@ -1,11 +1,11 @@
 import Foundation
 
-/// 每个粒子自己估偏移的地磁似然（`MagneticConfig.particleOffsetFilter`）的一个分量。滤波器和地图标定（`TrackingCalibration`）共用，
-/// 保证标定量的就是滤波器用的那个似然。
+/// One component of the per-particle offset magnetic likelihood (`MagneticConfig.particleOffsetFilter`). Shared by the filter and map calibration (`TrackingCalibration`),
+/// so the calibration measures exactly the likelihood the filter uses.
 ///
-/// 模型：残差 r = 读数 − 地图 = 偏移 b + 白噪声，b 沿路随机游走。`priorVar` = 预测后的偏移方差 P + q，
-/// 新息 ν = r − b̂，方差 S = P + q + R + 格子方差；返回 t4(ν² / S)（ν = 4，未乘特征权重 / 温度），
-/// 并就地用卡尔曼增益更新 b̂（|ν| 截到 3σ：离群读数只按 3σ 拉偏移）。
+/// Model: residual r = reading − map = offset b + white noise, with b a random walk along the path. `priorVar` = predicted offset variance P + q,
+/// innovation ν = r − b̂, variance S = P + q + R + cell variance; returns t4(ν² / S) (ν = 4, before feature weight / temperature),
+/// and updates b̂ in place with the Kalman gain (|ν| clipped to 3σ: an outlier reading pulls the offset by 3σ at most).
 enum ParticleOffsetModel {
     @inline(__always)
     static func component(residual r: Double, offset b: inout Double, priorVar pm: Double, whiteVar wv: Double,
@@ -17,25 +17,25 @@ enum ParticleOffsetModel {
         return -2.5 * log(1 + v * v / sv / 4)
     }
 
-    /// 共用方差的卡尔曼更新（只按白噪声 R，不含各处的格子方差）
+    /// Kalman update of the shared variance (white noise R only, without per-cell variances)
     @inline(__always)
     static func posterior(priorVar pm: Double, whiteVar wv: Double) -> Double { pm * wv / (pm + wv) }
 }
 
-/// 地磁跟踪似然的地图级标定：这张图上「每个粒子自己估偏移」的似然该除多大的温度（`MagneticFieldMap.trackingTemperature`）。
+/// Map-level calibration of the magnetic tracking likelihood: the temperature the "per-particle offset" likelihood should be divided by on this map (`MagneticFieldMap.trackingTemperature`).
 ///
-/// 为什么要按图标定：同一个似然在不同的图上可信度差几十倍。量过（tools/bench/mag_info.py，参考位置上的读数 vs 地图）：
-/// 合成小场地（地图 = 真值场）把真值路径平移 1 m，8 m 一段的对数似然比平均十几 nat、几乎从不反向；
-/// 公开商场（真值是稀疏路标点线性插值）、自采门店平移 0.5～3 m 残差几乎不变（没有米级信息），自采办公室在两者之间。
-/// 固定一个温度，要么在好图上白白丢掉信息（原来的跟踪档：合成场地上只用到约百分之一），要么在差图上被噪声带偏（公开商场变差）。
+/// Why calibrate per map: the same likelihood differs in trustworthiness by tens of times between maps. Measured (tools/bench/mag_info.py, readings at reference positions vs the map):
+/// on a small synthetic venue (map = true field), shifting the true path by 1 m gives a log likelihood ratio of a dozen-odd nats per 8 m on average, almost never reversed;
+/// on a public mall (truth linearly interpolated between sparse landmarks) and our own store, shifting 0.5–3 m barely changes the residual (no metre-level information); our own office is in between.
+/// A fixed temperature either throws information away on good maps (the old tracking profile used about one percent of it on the synthetic venue) or gets misled by noise on bad maps (the public mall got worse).
 ///
-/// 标定量（错设模型的「方差 / 均值」一致性，Godambe 式的幅度校正）：留出的会话沿它自己的参考轨迹每 50 cm 一个读数，
-/// 和用其余会话建的图比；参考路径 vs 平移 d 的路径（d = 0.5 / 1 / 2 m，四个方向），每 8 m 一个窗口（每 2 m 滑一次）
-/// 算对数似然比 LLR（似然同滤波器，不除温度）。模型对时（小差别的高斯近似）LLR 的方差 = 2 × 均值；
-/// 实测方差大得多就说明似然过度自信，T*_d = Var / (2 · 均值)，取各个 d 里最大的（粒子云里各种距离的假设都有，按最难的那个折）。
-/// 均值用单侧 95% 下界（按 32 m 一段分批算标准误，段内窗口高度相关）：没有米级信息的图上均值≈0，
-/// 碰巧偏正一点就会算出一个小温度（比如公开商场：均值 0.02 nat、标准误 0.04 时 T 从 8 到无穷都可能），按下界算就稳了。
-/// 下界 ≤ 0（参考路径不比平移的明显好）或窗口太少 → 不标定（nil）。
+/// What is calibrated (consistency of "variance / mean" under a misspecified model, a Godambe-style magnitude correction): a held-out session gives one reading every 50 cm along its own reference track,
+/// compared with a map built from the other sessions; reference path vs path shifted by d (d = 0.5 / 1 / 2 m, four directions), in 8 m windows (sliding every 2 m),
+/// computing the log likelihood ratio LLR (same likelihood as the filter, without temperature). When the model is right (Gaussian approximation for small differences) Var(LLR) = 2 × mean;
+/// a much larger measured variance means the likelihood is overconfident, T*_d = Var / (2 · mean), taking the largest over d (the particle cloud holds hypotheses at all distances; discount by the hardest).
+/// The mean uses a one-sided 95% lower bound (standard error from 32 m batches; windows within a batch are highly correlated): on maps without metre-level information the mean ≈ 0,
+/// and a slightly positive mean by chance would give a small temperature (e.g. public mall: mean 0.02 nat with standard error 0.04 allows T anywhere from 8 to infinity); the lower bound keeps it stable.
+/// Lower bound ≤ 0 (reference path not clearly better than shifted) or too few windows → not calibrated (nil).
 public enum TrackingCalibration {
     public struct Sample {
         public var feature: MagneticFeature
@@ -47,39 +47,39 @@ public enum TrackingCalibration {
     }
 
     public struct Result: Codable {
-        /// 标定出的温度（≥ 1）
+        /// Calibrated temperature (≥ 1)
         public var temperature: Double
-        /// 每个平移距离：窗口数、平均 LLR、该距离要的温度
+        /// Per shift distance: window count, mean LLR, temperature needed for that distance
         public var perDistance: [Distance]
         public struct Distance: Codable {
             public var distanceCm: Double
             public var windows: Int
             public var meanLLR: Double
-            /// 平均 LLR 的单侧 95% 下界（温度按它算）
+            /// One-sided 95% lower bound of the mean LLR (the temperature uses it)
             public var meanLLRLower: Double
             public var temperature: Double
         }
     }
 
-    /// 平移距离（cm）
+    /// Shift distances (cm)
     public static let displacementsCm: [Double] = [50, 100, 200]
-    /// 窗口长（次更新，每次 50 cm）和滑动步长；每条序列前面这么多次更新不用（偏移估计还在收敛）
+    /// Window length (updates, 50 cm each) and sliding step; this many updates at the start of each sequence are skipped (offset estimate still converging)
     public static let windowUpdates = 16
     public static let windowStride = 4
     public static let burnInUpdates = 20
-    /// 每个平移距离至少要这么多个窗口才标定
+    /// At least this many windows per shift distance are needed to calibrate
     public static let minWindows = 40
-    /// 算平均 LLR 的标准误时按这么多次更新（32 m，比残差相关长度 6 m 长得多）分一批，批与批之间当独立
+    /// For the standard error of the mean LLR, batches of this many updates (32 m, much longer than the 6 m residual correlation length) are treated as independent
     public static let batchUpdates = 64
-    /// 标出的温度超过这个：这张图对跟踪几乎没有可用信息（每次更新的信息不到标称的十分之一），跟踪照旧用原来的似然
-    /// （Lab：公开商场 / 自采办公室上粒子偏移似然在温度 12～34 时和原来的似然差不多，见 docs/benchmark.md）
+    /// A calibrated temperature above this: the map carries almost no usable information for tracking (less than a tenth of nominal per update), and tracking keeps the original likelihood
+    /// (Lab: on the public mall / our office the particle-offset likelihood at temperatures 12–34 is about the same as the original; see docs/benchmark.md)
     public static let maxTemperature: Double = 10
 
-    /// 一折：用其余会话建的图 + 留出会话的序列
+    /// One fold: map built from the other sessions + sequences of the held-out session
     public struct Fold {
-        /// 不含这些序列所在会话的图
+        /// Map excluding the sessions these sequences come from
         public var field: MagneticFieldMap
-        /// 留出会话沿参考轨迹每 `MagneticConfig.updateDistanceCm` 一个的（读数, 参考位置）
+        /// (reading, reference position) of the held-out session every `MagneticConfig.updateDistanceCm` along the reference track
         public var sequences: [[Sample]]
         public init(field: MagneticFieldMap, sequences: [[Sample]]) {
             self.field = field
@@ -88,12 +88,12 @@ public enum TrackingCalibration {
     }
 
     /// - Parameters:
-    ///   - folds: 交叉验证的各折（窗口合在一起统计）
-    ///   - config: 用其中的特征权重和 `particleOffsetWalkVarUT2` / `particleOffsetWhiteVarUT2`（和跟踪档同一份）
+    ///   - folds: cross-validation folds (windows pooled for statistics)
+    ///   - config: its feature weights and `particleOffsetWalkVarUT2` / `particleOffsetWhiteVarUT2` are used (same as the tracking profile)
     public static func calibrate(folds: [Fold], config: MagneticConfig = .tracking(odometry: .pdr)) -> Result? {
         let w = config.featureWeights
         let q = max(config.particleOffsetWalkVarUT2, 0), wv = max(config.particleOffsetWhiteVarUT2, 1e-6)
-        // 一条路径的逐次对数似然（没有地图数据的为 nil）
+        // Per-update log likelihood of one path (nil where the map has no data)
         func logLik(_ field: MagneticFieldMap, _ seq: [Sample], shift: Point2) -> [Double?] {
             var b: (Double, Double, Double)?
             var p = (0.0, 0.0, 0.0)
@@ -119,7 +119,7 @@ public enum TrackingCalibration {
         var worst = 1.0
         for d in displacementsCm {
             var llr: [Double] = []
-            var batch: [Int] = []          // 每个窗口属于哪一批（序列 × 32 m 一段；四个方向同一批）
+            var batch: [Int] = []          // batch of each window (sequence × 32 m piece; the four directions share a batch)
             for (ri, ((field, seq), base)) in zip(runs, bases).enumerated() {
                 for a in 0..<4 {
                     let ang = Double(a) * Double.pi / 2
@@ -140,7 +140,7 @@ public enum TrackingCalibration {
             let n = Double(llr.count)
             let mean = llr.reduce(0, +) / n
             let v = llr.reduce(0) { $0 + ($1 - mean) * ($1 - mean) } / n
-            // 分批的标准误：Var(均值) = Σ_批 (批内和 − 批内个数 × 均值)² / N² × C / (C − 1)
+            // Batched standard error: Var(mean) = Σ_batch (batch sum − batch count × mean)² / N² × C / (C − 1)
             var dev: [Int: Double] = [:]
             for (x, b) in zip(llr, batch) { dev[b, default: 0] += x - mean }
             let c = Double(dev.count)

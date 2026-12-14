@@ -1,23 +1,23 @@
 import Foundation
 
-// 通道图（无向加权图）+ Dijkstra + 带转弯惩罚的 A*。
-// 几何约定见 RouteGeometry.swift 顶部。
+// Aisle graph (undirected weighted graph) + Dijkstra + A* with turn penalties.
+// Geometry conventions at the top of RouteGeometry.swift.
 
-/// 空间哈希的格子键。
-/// 注意：Double 不适合直接做 Hashable 相等键（计算得到的坐标会有浮点误差），
-/// 因此所有“按坐标查表”的地方都先量化成整数格子，再在 3×3 邻域内按真实距离比对。
+/// Spatial hash cell key.
+/// Note: Double is not suitable as a Hashable equality key (computed coordinates carry float error),
+/// so every "lookup by coordinates" first quantizes to integer cells, then compares real distances within the 3×3 neighbourhood.
 struct RouteCellKey: Hashable {
     var ix: Int64
     var iy: Int64
 }
 
-/// 有向边（无向图按两条有向边存储）。
+/// Directed edge (the undirected graph stores two directed edges).
 struct RouteGraphEdge {
     var to: Int
     var weight: Double
 }
 
-/// A* 状态键：(当前节点, 前驱节点)。带上前驱才能计算转弯惩罚。
+/// A* state key: (current node, predecessor). The predecessor is needed to compute turn penalties.
 struct RouteStateKey: Hashable {
     var node: Int
     var prev: Int
@@ -35,7 +35,7 @@ struct RouteAStarEntry {
     var state: Int
 }
 
-/// 极简二叉堆（优先队列）。比较器显式传入，保证排序完全确定。
+/// Minimal binary heap (priority queue). The comparator is passed explicitly so ordering is fully deterministic.
 struct RouteBinaryHeap<Element> {
     private var items: [Element] = []
     private let less: (Element, Element) -> Bool
@@ -83,12 +83,12 @@ struct RouteBinaryHeap<Element> {
     }
 }
 
-/// 通道图。值类型：规划时整体复制一份再插入起点 / 目标点，不破坏基础图。
+/// Aisle graph. Value type: planning copies it and inserts start / target points without touching the base graph.
 struct RouteGraph {
 
-    /// 节点坐标（cm）
+    /// Node coordinates (cm)
     var nodes: [Point2] = []
-    /// 邻接表
+    /// Adjacency list
     var adj: [[RouteGraphEdge]] = []
 
     private var tolerance: Double
@@ -98,14 +98,14 @@ struct RouteGraph {
         self.tolerance = tolerance.isFinite && tolerance > 1e-6 ? tolerance : 1e-6
     }
 
-    /// 无向边条数。
+    /// Number of undirected edges.
     var edgeCount: Int {
         var n = 0
         for list in adj { n += list.count }
         return n / 2
     }
 
-    // MARK: 节点
+    // MARK: Nodes
 
     private static func cellIndex(_ v: Double) -> Int64 {
         guard v.isFinite else { return 0 }
@@ -117,7 +117,7 @@ struct RouteGraph {
                      iy: RouteGraph.cellIndex((p.y / tolerance).rounded(.down)))
     }
 
-    /// 查找容差内已存在的节点（3×3 邻域 + 真实距离，避免格子边界误判）。
+    /// Finds an existing node within tolerance (3×3 neighbourhood + real distance, avoiding cell-boundary misses).
     func findNode(_ p: Point2) -> Int? {
         let k = cellKey(p)
         var best: Int? = nil
@@ -138,7 +138,7 @@ struct RouteGraph {
         return best
     }
 
-    /// 加节点；容差内已有则复用（junctionToleranceCm 合并）。
+    /// Adds a node, reusing one within tolerance (merged by junctionToleranceCm).
     @discardableResult
     mutating func addNode(_ p: Point2) -> Int {
         guard p.x.isFinite, p.y.isFinite else { return -1 }
@@ -150,9 +150,9 @@ struct RouteGraph {
         return idx
     }
 
-    // MARK: 边
+    // MARK: Edges
 
-    /// 加无向边；重复边保留较小权重。
+    /// Adds an undirected edge; duplicate edges keep the smaller weight.
     mutating func addEdge(_ a: Int, _ b: Int) {
         guard a >= 0, b >= 0, a < nodes.count, b < nodes.count, a != b else { return }
         let w = nodes[a].distance(to: nodes[b])
@@ -174,19 +174,19 @@ struct RouteGraph {
         adj[b].removeAll { $0.to == a }
     }
 
-    // MARK: 建图
+    // MARK: Building
 
-    /// 由通道中心线建图。
+    /// Builds the graph from aisle centre lines.
     ///
-    /// 步骤（标准做法）：
-    /// 1. 每条通道先取两端点的参数 0、1；
-    /// 2. 与其他每条通道求交（RouteGeometry.junctions：精确解析求交 + 共线重叠），
-    ///    把交点投影回各自参数轴；
-    /// 3. 参数排序去重（容差 = tolerance / 线段长度），相邻参数点之间连边，
-    ///    权重为欧氏距离，双向；
-    /// 4. 所有节点通过空间哈希按 tolerance 合并，于是不同通道在交点处自然连通。
+    /// Steps (standard approach):
+    /// 1. each aisle starts with its end-point parameters 0 and 1;
+    /// 2. intersect with every other aisle (RouteGeometry.junctions: exact analytic intersection + collinear overlap),
+    ///    projecting the intersections back onto each parameter axis;
+    /// 3. sort and dedupe the parameters (tolerance = tolerance / segment length), connect neighbouring parameter points,
+    ///    weighted by Euclidean distance, both directions;
+    /// 4. all nodes are merged by tolerance through the spatial hash, so different aisles connect naturally at intersections.
     ///
-    /// 平行但不共线的通道不会产生任何交点 → 不会有虚假边。
+    /// Parallel but non-collinear aisles produce no intersections → no false edges.
     static func build(crosses: [CrossSegment], tolerance: Double) -> RouteGraph {
         var g = RouteGraph(tolerance: tolerance)
         let n = crosses.count
@@ -213,7 +213,7 @@ struct RouteGraph {
             guard a.x.isFinite, a.y.isFinite, b.x.isFinite, b.y.isFinite else { continue }
             let len = a.distance(to: b)
             if len <= 1e-9 {
-                // 退化通道（单点）：只建节点，不建边
+                // Degenerate aisle (single point): node only, no edges
                 g.addNode(a)
                 continue
             }
@@ -234,13 +234,13 @@ struct RouteGraph {
         return g
     }
 
-    // MARK: 动态插点（起点 / 目标）
+    // MARK: Dynamic insertion (start / targets)
 
-    /// 把一个点插入图：
-    /// - 容差内已有节点 → 复用；
-    /// - 否则找最近的边，在垂足处拆边插入新节点；
-    /// - 图里没有任何边时退化为最近节点。
-    /// 返回节点下标，失败返回 nil。
+    /// Inserts a point into the graph:
+    /// - an existing node within tolerance → reuse it;
+    /// - otherwise find the nearest edge and split it at the foot of the perpendicular with a new node;
+    /// - a graph without edges falls back to the nearest node.
+    /// Returns the node index, or nil on failure.
     mutating func insertPoint(_ p: Point2, maxDistance: Double) -> Int? {
         guard p.x.isFinite, p.y.isFinite else { return nil }
         if let i = findNode(p) { return i }
@@ -281,9 +281,9 @@ struct RouteGraph {
         return w
     }
 
-    // MARK: Dijkstra（用于多目标排序 / 可达性）
+    // MARK: Dijkstra (for multi-target ordering / reachability)
 
-    /// 从 src 出发的单源最短距离（纯长度，不含转弯惩罚）。不可达为 .infinity。
+    /// Single-source shortest distances from src (pure length, no turn penalties). .infinity when unreachable.
     func dijkstra(from src: Int, maxIterations: Int = 2_000_000) -> [Double] {
         var dist = [Double](repeating: .infinity, count: nodes.count)
         guard src >= 0, src < nodes.count else { return dist }
@@ -311,7 +311,7 @@ struct RouteGraph {
         return dist
     }
 
-    // MARK: A*（欧氏启发式 + 转弯惩罚）
+    // MARK: A* (Euclidean heuristic + turn penalty)
 
     struct AStarResult {
         var path: [Int]
@@ -319,18 +319,18 @@ struct RouteGraph {
         var turns: Int
     }
 
-    /// A* 搜索。
+    /// A* search.
     ///
-    /// 代价 = 边长之和 + turnPenalty × 转弯次数（折点 |转角| > turnAngleDeg 记一次）。
-    /// 状态为 (节点, 前驱节点)，因此搜索空间是“边”而不是“点”。
+    /// Cost = sum of edge lengths + turnPenalty × number of turns (a vertex with |turn angle| > turnAngleDeg counts once).
+    /// The state is (node, predecessor), so the search space is "edges" rather than "points".
     ///
-    /// **启发式可采纳性**：h = 到终点的直线距离。由于转弯惩罚只会让真实剩余代价
-    /// 变大（惩罚非负），h ≤ 真实剩余代价仍然成立，且 h 满足一致性
-    /// （h(n) - h(n') ≤ 欧氏步长 ≤ 边代价），所以首次弹出终点状态即最优。
-    /// **代价取舍**：最优性是针对“长度 + 转弯惩罚”这个合成代价而言的；
-    /// 返回的路线在纯长度上可能略长于几何最短路——这正是为了避免锯齿路线。
+    /// **Admissible heuristic**: h = straight-line distance to the goal. Turn penalties only increase the true remaining cost
+    /// (they are non-negative), so h ≤ true remaining cost still holds, and h is consistent
+    /// (h(n) - h(n') ≤ Euclidean step ≤ edge cost), so the first time the goal state is popped it is optimal.
+    /// **Cost trade-off**: optimality is with respect to the combined "length + turn penalty" cost;
+    /// the returned route may be slightly longer than the geometric shortest path, which is exactly what avoids zigzag routes.
     ///
-    /// 同代价时按（转弯次数 → 节点下标 → 状态下标）排序，输出完全确定。
+    /// Ties are ordered by (turn count → node index → state index), so output is fully deterministic.
     func aStar(from src: Int, to goal: Int,
                turnPenalty: Double, turnAngleDeg: Double,
                maxIterations: Int = 400_000) -> AStarResult? {

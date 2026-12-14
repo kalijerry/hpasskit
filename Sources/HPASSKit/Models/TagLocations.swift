@@ -1,11 +1,11 @@
 import Foundation
 
-/// 场地系统导出的标签位置表（CSV）：标签编号 → 通道 / 段 / 层 / 序号 / 商品条码 / 货架图。
+/// Tag location table exported by the venue system (CSV): tag id → aisle / bay / level / sequence / product barcode / planogram.
 ///
-/// 通道 A002 + 段 07 对应地图里的货架 Shelf-002-07（个别漏补零的写成 Shelf-26-14）。
-/// 大部分标签有位置、能对上地图货架，但表里有些位置不准，所以：
-/// - 当蓝牙粗定位的**底图**：没采集过的地方也有标签位置；采集学到的位置更准，有就用学到的；
-/// - 寻找模式：按标签 / 条码 / 货架图名找到货架，再用这个标签的实时信号找到它。
+/// Aisle A002 + bay 07 corresponds to map shelf Shelf-002-07 (a few without zero padding are written Shelf-26-14).
+/// Most tags have a position matching a map shelf, but some table positions are wrong, so:
+/// - as the **base map** for coarse BLE positioning: tag positions exist even where nobody surveyed; positions learned from surveys are more accurate and used when available;
+/// - find mode: locate the shelf by tag / barcode / planogram name, then find the tag by its live signal.
 public struct TagLocation: Hashable {
     public var id: String
     public var aisle: String
@@ -14,17 +14,17 @@ public struct TagLocation: Hashable {
     public var seq: String
     public var productCode: String
     public var plano: String
-    /// 对上的地图货架（nil = 表里没位置或地图里没有这个货架）
+    /// Matched map shelf (nil = no position in the table or no such shelf in the map)
     public var shelfCode: String?
     public var position: Point2?
 
     public var label: String {
-        aisle.isEmpty ? "（表里没有位置）" : "\(aisle) 段 \(bay) 层 \(level)" + (seq.isEmpty ? "" : " #\(seq)")
+        aisle.isEmpty ? L("tags.noLocation", "(no location in table)") : L("tags.location", "{0} bay {1} level {2}", aisle, bay, level) + (seq.isEmpty ? "" : " #\(seq)")
     }
 }
 
 public enum TagLocations {
-    /// 解析 CSV（带不带 BOM、\r\n 都行；列按表头名找）。传入地图时顺便对上货架位置。
+    /// Parse the CSV (with or without BOM, \r\n fine; columns found by header name). With a map, shelf positions are matched as well.
     public static func parse(_ text: String, map: StoreMap?) -> [TagLocation] {
         let lines = text.split(whereSeparator: \.isNewline).map(String.init)
         guard let head = lines.first else { return [] }
@@ -32,7 +32,7 @@ public enum TagLocations {
         func col(_ keys: [String]) -> Int? { cols.firstIndex { c in keys.contains { c.localizedCaseInsensitiveContains($0) } } }
         guard let iId = col(["ESL_ID", "eslId"]) else { return [] }
         let iAisle = col(["Aisle"]), iBay = col(["Bay"]), iShelf = cols.firstIndex { $0.trimmingCharacters(in: .whitespaces) == "Shelf" }
-        let iSeq = col(["ShelfSeq"]), iProd = col(["productCode", "条码"]), iPlano = col(["planoName", "货架图"])
+        let iSeq = col(["ShelfSeq"]), iProd = col(["productCode", LegacyAppText.barcodeHeader]), iPlano = col(["planoName", LegacyAppText.planogramHeader])
         var shelves: [String: ShelfRect] = [:]
         for s in map?.shelves ?? [] { shelves[s.code] = s }
         var out: [TagLocation] = []
@@ -53,8 +53,8 @@ public enum TagLocations {
         return out
     }
 
-    /// 蓝牙底图：默认用表里的位置（货架中心）。实测只用表做蓝牙粗定位中位 1.6～3.4 m，比采集学到的（偏向人走的路线）还准；
-    /// 只有学到的位置和表差 > mismatchCm 且读数够多（表很可能错了 / 标签挪了）时才用学到的；表里没有的标签用学到的。
+    /// BLE base map: table positions (shelf centres) by default. Coarse BLE positioning from the table alone measured a 1.6–3.4 m median, better than survey-learned positions (biased towards walked paths);
+    /// learned positions are used only when they differ from the table by > mismatchCm with enough readings (the table is probably wrong / the tag moved); tags missing from the table use learned positions.
     public static func seededBLEMap(_ locs: [TagLocation], learned: BLEFingerprintMap?, mismatchCm: Double = 1000,
                                     minSamples: Int = 5) -> BLEFingerprintMap {
         var tags: [String: BLEFingerprintMap.Tag] = [:]
@@ -69,7 +69,7 @@ public enum TagLocations {
         return BLEFingerprintMap(cellCm: learned?.cellCm ?? 200, cells: learned?.cells ?? [], tags: tags)
     }
 
-    /// 学到的位置和表里位置差得多的标签（表可能不对，或者标签挪了）
+    /// Tags whose learned position differs a lot from the table (the table may be wrong, or the tag moved)
     public static func mismatches(_ locs: [TagLocation], learned: BLEFingerprintMap, minSamples: Int = 5,
                                   thresholdCm: Double = 1000) -> [(id: String, shelf: String, distanceCm: Double)] {
         locs.compactMap { e in
@@ -79,7 +79,7 @@ public enum TagLocations {
         }.sorted { $0.distanceCm > $1.distanceCm }
     }
 
-    /// 简单 CSV 拆分（支持双引号包起来的字段）
+    /// Simple CSV split (supports double-quoted fields)
     static func splitCSV(_ line: String) -> [String] {
         var out: [String] = [], cur = "", q = false
         for ch in line {

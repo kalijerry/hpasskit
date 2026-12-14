@@ -2,14 +2,14 @@ import Foundation
 import XCTest
 @testable import HPASSKit
 
-/// 合成办公楼（米，+x 东、+y 南，原点西北角），分几段扫描用：
+/// Synthetic office building (metres, +x east, +y south, origin at the north-west corner), for multi-segment scans:
 ///
-///     办公区 office (0,0)-(8,4)   卫生间 wc (8,0)-(12,4)   会议室 meeting (12,0)-(20,4)   走廊 hall (0,4)-(20,7)
+///     office (0,0)-(8,4)   wc (8,0)-(12,4)   meeting (12,0)-(20,4)   hall (0,4)-(20,7)
 ///
-/// 墙：北 (0,0)-(20,0)、南 (0,7)-(20,7)、西、东、走廊北墙 (0,4)-(20,4)、隔墙 x=8 与 x=12（0..4）→ 一次扫完 7 面墙；
-/// 门：办公区 x 3..4、卫生间 x 9.5..10.5、会议室 x 15.5..16.5（都在 y = 4）；桌子：办公区 (3,1.5)、会议室 (16,2)。
+/// Walls: north (0,0)-(20,0), south (0,7)-(20,7), west, east, hall north wall (0,4)-(20,4), partitions x=8 and x=12 (0..4) → 7 walls in one scan;
+/// doors: office x 3..4, wc x 9.5..10.5, meeting x 15.5..16.5 (all at y = 4); desks: office (3,1.5), meeting (16,2).
 ///
-/// 左段 = 办公区 + 卫生间 + 走廊 0..12；右段 = 会议室 + 走廊 8..20（和左段在走廊 8..12 重叠，含卫生间门和隔墙 x=12）。
+/// Left segment = office + wc + hall 0..12; right segment = meeting + hall 8..20 (overlaps the left in hall 8..12, including the wc door and partition x=12).
 enum SyntheticOffice {
     typealias Frame = VenueAuthoringTests.ARFrame
 
@@ -43,7 +43,7 @@ enum SyntheticOffice {
         tables: [(P(16, 2), 2, 1)],
         rooms: [("meeting", "room", (12, 0, 20, 4)), ("hallR", "walkway", (8, 4, 20, 7))])
 
-    /// 重扫办公区（墙都偏 8 cm，模拟两次扫描的差）
+    /// Rescan of the office (walls all off by 8 cm, imitating the difference between two scans)
     static let officeRescan = Spec(
         walls: [(P(0, 0), P(8, 0)), (P(0, 0), P(0, 4)), (P(0, 4), P(8, 4)), (P(8, 0), P(8, 4))],
         doors: [(P(3, 4), P(4, 4))],
@@ -71,19 +71,19 @@ enum SyntheticOffice {
     }
 
     static func build(_ s: Spec, _ f: Frame, offset: Point2 = .zero, frameId: String? = nil) throws -> Data {
-        try RoomMapBuilder.build(input(s, f, offset: offset), name: "办公室", frameId: frameId).json
+        try RoomMapBuilder.build(input(s, f, offset: offset), name: "Office", frameId: frameId).json
     }
 
     static func align(_ json: Data) throws -> MapARTransform {
         try XCTUnwrap(MapGeometry.arAlign(try MapGeometry.root(json)))
     }
 
-    /// 楼里的点 → 某一段的地图坐标
+    /// Building point → map coordinates of a segment
     static func scanPoint(_ json: Data, _ f: Frame, _ w: Point2) throws -> Point2 {
         try align(json).toMap(f.ar(w) * 100)
     }
 
-    /// 真值：段 (json, f) 坐标 → 段 (toJSON, toF) 坐标
+    /// Truth: segment (json, f) coordinates → segment (toJSON, toF) coordinates
     static func truth(from json: Data, _ f: Frame, to toJSON: Data, _ toF: Frame) throws -> MapARTransform {
         let a = P(0, 0), b = P(20, 7)
         return try XCTUnwrap(RigidAlign2D.twoPoints(targetA: try scanPoint(toJSON, toF, a), targetB: try scanPoint(toJSON, toF, b),

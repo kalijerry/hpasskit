@@ -1,13 +1,13 @@
 import Foundation
 
-/// 跟着建图采集一起跑的地磁定位（冷启动、不知道起点和朝向），和实时定位页「自动定位」是同一套：
-/// 原始磁力计减偏置 → 特征；ARKit 的位移（自身坐标系）当运动；粒子滤波找位置。
+/// Magnetic positioning that runs alongside survey collection (cold start, start and heading unknown); the same as "auto locate" on the live positioning page:
+/// raw magnetometer minus bias → features; ARKit displacement (in its own frame) as motion; a particle filter finds the position.
 ///
-/// 两个用途：
-/// 1. 自动起点：在已经有磁场图的区域，开始采集后直接走，定到了就自动当起点，不用长按、设朝向；
-/// 2. 精度测试：采集的轨迹（ARKit + 贴通道）当参考，看地磁定位差多少。
+/// Two uses:
+/// 1. Automatic start: in areas that already have a magnetic map, just start walking after starting collection; once located it becomes the start, no long-press or heading needed;
+/// 2. Accuracy test: the survey track (ARKit + aisle snapping) is the reference for how far magnetic positioning is off.
 ///
-/// 非线程安全，所有调用放在同一个串行队列里。
+/// Not thread-safe; make all calls on one serial queue.
 public final class ShadowLocalizer {
     public let localizer: MagneticLocalizer
     public let rotFit = ARMapRotationFit()
@@ -15,14 +15,14 @@ public final class ShadowLocalizer {
 
     private let extractor = MagneticFeatureExtractor()
     private let bias = RawBiasTracker()
-    /// App 标定的本机偏置（µT）：有就一直用它扣原始磁力计，不再按「原始 − iOS 校准」现估
-    /// （App 实时定位有偏置存档时就是这样，见 meta `mag_calibration` = app_hard_iron）。评估器按会话的 `appBias` 设
+    /// This phone's bias calibrated by the app (µT): when present it is always subtracted from the raw magnetometer instead of estimating "raw − iOS calibrated"
+    /// (as the app's live positioning does with a saved bias, see meta `mag_calibration` = app_hard_iron). The evaluator sets it from the session's `appBias`
     public var fixedBias: (Double, Double, Double)?
     private var inputs = MagneticInputGate()
     private var latest: MagneticFeature?
     private(set) var lastSequenceSampleMs: Int64?
     var captureSequenceObservationTimes = false
-    /// 最近一次的磁场特征（诊断用：量读数和地图的残差）
+    /// Most recent field features (diagnostics: residual of readings against the map)
     public var latestFeature: MagneticFeature? { latest }
     var latestFeatureSampleMs: Int64? { extractor.lastMagneticSampleMs }
     private var lastA: Point2?
@@ -30,50 +30,50 @@ public final class ShadowLocalizer {
     private var accumulatedWalkingDirection: WalkingDirectionMotion?
 
     public private(set) var estimate: MagneticEstimate?
-    /// 收敛之后、位置一路连续（没跳）走了多远（cm）
+    /// Distance walked (cm) continuously (no jumps) since convergence
     public private(set) var stableCm = 0.0
-    /// 最近一次 step 时的 ARKit 位置（和 estimate 同一时刻）
+    /// ARKit position at the most recent step (same time as estimate)
     public private(set) var estimateA: Point2?
 
-    /// 每走这么远（cm）送一次滤波器
+    /// Feed the filter once per this distance walked (cm)
     public var stepCm = 20.0
-    /// 蓝牙指纹（有就每秒用最近 2.5 秒的标签读数当粗定位，和实时定位页一样）
+    /// BLE fingerprints (when present, every second use the last 2.5 s of tag readings as coarse positioning, as the live page does)
     public var bleMap: BLEFingerprintMap?
     private var bleWindow: [(t: Int64, id: String, rssi: Double)] = []
     private var lastBle: Int64 = 0
-    /// 蓝牙交叉检验 / 不在采集区域判断（见 BLEAssist）
+    /// BLE cross-check / outside-surveyed-area detection (see BLEAssist)
     public var crossCheckEnabled = true
     private var assist: BLEAssist?
     public var crossCheckResets: Int { assist?.resets ?? 0 }
     public var outsideSurveyed: Bool { assist?.outsideSurveyed ?? false }
 
-    /// Wi-Fi 冷启动（见 WiFiColdStartProfile；只有 Android 能扫 Wi-Fi）。用 `enableWiFi` 打开，nil = 不用
+    /// Wi-Fi cold start (see WiFiColdStartProfile; only Android can scan Wi-Fi). Turned on with `enableWiFi`; nil = unused
     public private(set) var wifiMap: WiFiFingerprintMap?
-    /// 已经用第一次 Wi-Fi 定位撒过粒子
+    /// Particles already spread from the first Wi-Fi fix
     public private(set) var wifiSeeded = false
-    /// 用上的 Wi-Fi 定位次数
+    /// Number of Wi-Fi fixes used
     public private(set) var wifiFixes = 0
-    /// 重新撒粒子的次数（连续几次 Wi-Fi 定位都离粒子很远，见 WiFiColdStartProfile.reseedDistanceCm）
+    /// Number of particle re-spreads (several Wi-Fi fixes in a row far from the particles, see WiFiColdStartProfile.reseedDistanceCm)
     public private(set) var wifiReseeds = 0
     private var wifiFarFixes: [Point2] = []
 
-    /// - Parameter coldStartGate: 打开冷启动收敛门（`MagneticConfig.applyColdStartGate`）：只在还没用过外部位置先验
-    ///   （蓝牙粗定位 / 标签范围）时起作用，走够路、峰够突出才宣布定到，宁可不报也不报错的。默认关（原有行为）。
-    /// - Parameter visualOdometry: 冷启动配置档按哪种运动来源取（`MagneticConfig.liveColdStart`）。默认 true（ARKit 位姿，原有行为）；
-    ///   评估器的 `.pdrIMU`（真实计步推算）传 false，和 App 不开视觉里程计时的冷启动一致。
-    /// - Parameter mapAreaM2: 地图外框面积（m²），和 App 实时定位页一样传给 `liveColdStart`：小场地的冷启动搜索更强
-    ///   （`SmallMapColdStart`）。nil = 不知道（原有行为；采集时的影子定位不传）。评估器传地图的外框面积。
+    /// - Parameter coldStartGate: enable the cold-start convergence gate (`MagneticConfig.applyColdStartGate`): only active before any external position prior
+    ///   (coarse BLE / tag range) has been used; declares a fix only after enough walking with a prominent enough peak, preferring no answer to a wrong one. Off by default (original behaviour).
+    /// - Parameter visualOdometry: which motion source selects the cold-start profile (`MagneticConfig.liveColdStart`). Default true (ARKit poses, original behaviour);
+    ///   the evaluator's `.pdrIMU` (real dead reckoning) passes false, matching the app's cold start without visual odometry.
+    /// - Parameter mapAreaM2: map bounding area (m²), passed to `liveColdStart` as on the app's live page: stronger cold-start search on small venues
+    ///   (`SmallMapColdStart`). nil = unknown (original behaviour; the shadow positioner during collection does not pass it). The evaluator passes the map's bounding area.
     public init(field: MagneticFieldMap, walkable: WalkableMap?, useRawMag: Bool,
                 configure: ((inout MagneticConfig) -> Void)? = nil, seed: UInt64 = 1, coldStartGate: Bool = false,
                 visualOdometry: Bool = true, mapAreaM2: Double? = nil) {
-        // 和实时定位页的冷启动同一份配置档（hybridOffset 实测同会话 P90 258→131 cm、首次定位 7→4 m，见 docs/roadmap.md），
-        // 只有一处不同：采集时的影子定位 / 自动起点、评估默认照旧在只靠地磁时也报位置；
-        // App 的行为（只靠地磁不报）用 hpass-eval --no-mag-only-cold-fix（Lab 的冷启动场景都这样跑）
+        // Same cold-start profile as the live page (hybridOffset measured on the same sessions: P90 258→131 cm, first fix 7→4 m),
+        // with one difference: the shadow positioner during collection / automatic start and evaluation by default still report a position from magnetics alone;
+        // the app's behaviour (no report from magnetics alone) is hpass-eval --no-mag-only-cold-fix (all Lab cold-start scenarios run that way)
         var cfg = MagneticConfig.liveColdStart(visualOdometry: visualOdometry, mapAreaM2: mapAreaM2)
         cfg.magOnlyColdStartReports = true
         if coldStartGate {
             cfg.applyColdStartGate()
-            cfg.uniformHeadingForInjection = true   // 冷启动不知道朝向：注入的新粒子朝向也全方向
+            cfg.uniformHeadingForInjection = true   // cold start does not know the heading: injected particles get all headings too
         }
         configure?(&cfg)
         localizer = MagneticLocalizer(field: field, walkable: walkable, config: cfg, seed: seed)
@@ -81,7 +81,7 @@ public final class ShadowLocalizer {
         self.useRawMag = useRawMag
     }
 
-    /// 只在定位回放中按 App 的场强范围过滤，标定和地图诊断用原始范围。
+    /// Filter by the app's field-strength range only in positioning replay; calibration and map diagnostics use the raw range.
     func enablePositioningNormCheck() { extractor.normCheck = .init() }
 
     public func imu(_ s: IMUSample, useCalibratedBeforeRaw: Bool = false) {
@@ -91,7 +91,7 @@ public final class ShadowLocalizer {
             if useCalibratedBeforeRaw && inputs.raw == nil {
                 latest = extractor.process(magnetic: (s.mx, s.my, s.mz), tMs: s.tMs) ?? latest
             }
-            // 原始磁力计逐个出特征（rawMag），这里只更新重力
+            // Features come from each raw magnetometer sample (rawMag); only gravity is updated here
         } else if useRawMag {
             if let r = inputs.pairedRaw(at: s.tMs) { bias.add(tMs: s.tMs, raw: r, calibrated: (s.mx, s.my, s.mz)) }
             if !bias.isReady { latest = extractor.process(magnetic: (s.mx, s.my, s.mz), tMs: s.tMs) ?? latest }
@@ -133,8 +133,8 @@ public final class ShadowLocalizer {
     }
 
     private func bleTick(_ t: Int64) {
-        // Wi-Fi 冷启动不用蓝牙：BLEAssist 的判丢会让滤波器回到没定到的状态（地磁满权重 + 全图注入），
-        // 而报的位置还是 Wi-Fi 门控的加权平均，悄悄变成另一套算法
+        // Wi-Fi cold start does not use BLE: BLEAssist's loss detection would return the filter to the unconverged state (full-weight magnetics + map-wide injection),
+        // while the reported position would still be the Wi-Fi-gated weighted mean, silently becoming another algorithm
         guard wifiMap == nil else { return }
         guard let m = bleMap, t - lastBle >= 1000 else { return }
         lastBle = t
@@ -147,7 +147,7 @@ public final class ShadowLocalizer {
                      current: localizer.isConverged ? estimate?.position : nil, candidate: estimate?.position)
     }
 
-    /// 打开 Wi-Fi 冷启动：滤波器换成 Wi-Fi 冷启动配置档（configure 照样最后套上），第一次 Wi-Fi 定位之前不报位置。
+    /// Enable Wi-Fi cold start: the filter switches to the Wi-Fi cold-start profile (configure still applies last); no position is reported before the first Wi-Fi fix.
     public func enableWiFi(_ map: WiFiFingerprintMap, odometry: OdometrySource, configure: ((inout MagneticConfig) -> Void)? = nil) {
         var cfg = MagneticConfig.wifiColdStart(odometry: odometry)
         configure?(&cfg)
@@ -157,7 +157,7 @@ public final class ShadowLocalizer {
         wifiFarFixes = []
     }
 
-    /// 一次 Wi-Fi 扫描（打开了 Wi-Fi 冷启动才有用）。第一次定到就按它撒粒子，之后每次给一个重尾的位置观测。
+    /// One Wi-Fi scan (only useful with Wi-Fi cold start enabled). The first fix spreads the particles; each later one is a heavy-tailed position observation.
     public func wifiScan(_ scan: WiFiScan) {
         guard let m = wifiMap, let fix = m.locate(scan, k: WiFiColdStartProfile.neighbours) else { return }
         wifiFixes += 1
@@ -166,8 +166,8 @@ public final class ShadowLocalizer {
             wifiSeeded = true
             return
         }
-        // 跟踪档不判丢、定到后不注入新粒子，粒子只会在第一次定位附近：第一次就是离群的定位时永远拉不回来。
-        // 离粒子很远（3σ 外）的定位先不用（单次离群），连续几次都这样就按这几次的平均重新撒
+        // The tracking profile never declares loss and injects no particles after a fix, so particles stay near the first fix: an outlying first fix could never be pulled back.
+        // Fixes far from the particles (beyond 3σ) are skipped at first (single outlier); if several in a row are, re-spread around their mean
         if fix.position.distance(to: localizer.weightedSpread().mean) > WiFiColdStartProfile.reseedDistanceCm {
             wifiFarFixes.append(fix.position)
             if wifiFarFixes.count >= WiFiColdStartProfile.reseedAfterFixes {
@@ -184,22 +184,22 @@ public final class ShadowLocalizer {
         localizer.applyRobustPositionPrior(fix.position, sigmaCm: WiFiColdStartProfile.priorSigmaCm, nu: WiFiColdStartProfile.priorNu)
     }
 
-    /// ARKit 位姿。送进滤波器时返回新的估计。`tMs` 给了才会用蓝牙。
+    /// ARKit pose. Returns a new estimate when fed to the filter. BLE is used only when `tMs` is given.
     @discardableResult
     public func pose(a: Point2, normal: Bool, tMs: Int64? = nil) -> MagneticEstimate? {
         guard normal else { lastA = nil; return nil }
         defer { lastA = a }
         guard let l = lastA else { return nil }
         let d = a - l
-        guard d.length < 300 else { return nil }          // ARKit 坐标系重置
+        guard d.length < 300 else { return nil }          // ARKit frame reset
         return odometryStep(delta: d, tMs: tMs, a: a)
     }
 
-    /// 一段位移（cm，和粒子运动同一约定）：累计够 `stepCm` 才送一次滤波器，送了就返回新的估计。
-    /// ARKit 位姿（`pose`）和计步推算（评估器 `.pdrIMU`：FusionEngine 输出位置的增量）共用这一段。
+    /// A displacement (cm, same convention as particle motion): fed to the filter once `stepCm` has accumulated, then returns the new estimate.
+    /// Shared by ARKit poses (`pose`) and dead reckoning (the evaluator's `.pdrIMU`: increments of the FusionEngine output position).
     /// - Parameters:
-    ///   - tMs: 给了才会用蓝牙
-    ///   - a: 这一步结束时运动来源自己坐标系里的位置（ARKit），只给地图朝向拟合 `rotFit` 用；nil = 不拟合
+    ///   - tMs: BLE is used only when given
+    ///   - a: position at the end of this step in the motion source's own frame (ARKit), only for the map heading fit `rotFit`; nil = no fit
     @discardableResult
     public func odometryStep(delta d: Point2, tMs: Int64?, a: Point2? = nil,
                              walkingDirection: WalkingDirectionMotion? = nil) -> MagneticEstimate? {
@@ -216,8 +216,8 @@ public final class ShadowLocalizer {
         if let t = tMs { bleTick(t) }
         var e: MagneticEstimate
         if wifiMap != nil {
-            // Wi-Fi 冷启动：第一次 Wi-Fi 定位之前不动滤波器、不报位置；之后报全部粒子的加权平均，散布够小才算定到
-            // （门限见 WiFiColdStartProfile：开始报要位置、航向都够集中，已经在报时位置门限放宽一点）
+            // Wi-Fi cold start: before the first Wi-Fi fix, do not move the filter or report; afterwards report the weighted mean of all particles, a fix only when the spread is small enough
+            // (thresholds in WiFiColdStartProfile: starting to report needs both position and heading concentrated; once reporting, the position threshold is a bit looser)
             guard wifiSeeded else {
                 estimate = MagneticEstimate(position: .zero, uncertaintyCm: .infinity, confidence: 0, effectiveRatio: 1,
                                             updates: 0, converged: false)
@@ -233,7 +233,7 @@ public final class ShadowLocalizer {
             e.converged = spread < gate && headingSpread < WiFiColdStartProfile.reportHeadingSpreadDeg
         } else {
             let fresh: Bool
-            // 无位姿时间戳的旧调用仍可使用新的磁力计样本，只跳过年龄检查。
+            // Old callers without pose timestamps can still use new magnetometer samples; only the age check is skipped.
             if let sample = extractor.lastMagneticSampleMs,
                lastSequenceSampleMs.map({ sample > $0 }) ?? true,
                tMs.map({ sample <= $0 && $0 - sample <= 250 }) ?? true {
@@ -251,7 +251,7 @@ public final class ShadowLocalizer {
         estimate = e
         estimateA = a
         if e.converged {
-            // 连续：这一步估计挪动的距离和实际走的差不多
+            // Continuous: the estimate moved about as far as was actually walked this step
             let moved = prev.map { e.position.distance(to: $0.position) } ?? 0
             if prev?.converged == true && moved < step.length + 60 { stableCm += step.length } else { stableCm = 0 }
             if let a { rotFit.add(ar: a, map: e.position) }
@@ -263,20 +263,20 @@ public final class ShadowLocalizer {
     }
 }
 
-/// 地磁定位精度统计：参考轨迹（采集时 ARKit + 贴通道）和地磁定位的位置比。
+/// Magnetic positioning accuracy statistics: compares the reference track (ARKit + aisle snapping during collection) with magnetic positions.
 public final class LocalizationEvaluator {
     public private(set) var errors: [Double] = []
-    /// 和 `errors` 一一对应：报的 1σ 不确定度（cm，`MagneticEstimate.uncertaintyCm`；不是有限正数时记 −1 = 没报）。
-    /// 量不确定度标定得诚不诚实（误差 / 不确定度的中位、落在 1σ / 2σ 以内的比例）
+    /// One to one with `errors`: reported 1σ uncertainty (cm, `MagneticEstimate.uncertaintyCm`; −1 = not reported when not a finite positive number).
+    /// Measures how honest the uncertainty is (median of error / uncertainty, share within 1σ / 2σ)
     public private(set) var uncertainties: [Double] = []
     public private(set) var firstFixPathCm: Double?
     public private(set) var jumps = 0
     public private(set) var pathCm = 0.0
-    /// 跳点 / 来回抖：相邻两个有把握的打分点之间，估计走过的路（Σ|Δ估计|）和参考走过的路（Σ|Δ参考|）；
-    /// 两者之比 = 报的轨迹比真实轨迹长多少倍（1 = 不抖）
+    /// Jumps / jitter: between consecutive confident scoring points, path walked by the estimate (Σ|Δestimate|) and by the reference (Σ|Δreference|);
+    /// their ratio = how many times longer the reported track is than the true one (1 = no jitter)
     public private(set) var estPathCm = 0.0
     public private(set) var refPathFixCm = 0.0
-    /// 相邻两个有把握的打分点之间估计挪动超过 `bigJumpCm` 的次数（每次打分只走约 20 cm，挪这么远就是跳）
+    /// Number of times the estimate moved more than `bigJumpCm` between consecutive confident scoring points (each scoring step is only about 20 cm, so that far is a jump)
     public private(set) var bigJumps = 0
     public static let bigJumpCm = 300.0
     private var lastRef: Point2?
@@ -285,7 +285,7 @@ public final class LocalizationEvaluator {
 
     public init() {}
 
-    /// 每次地磁定位出结果时调用。没收敛的不算误差（实时定位页也不显示）。
+    /// Call whenever magnetic positioning produces a result. Unconverged results do not count as errors (the live page does not show them either).
     public func add(estimate e: MagneticEstimate, reference r: Point2) {
         if let l = lastRef { pathCm += r.distance(to: l) }
         lastRef = r
@@ -310,13 +310,13 @@ public final class LocalizationEvaluator {
         return s[min(Int(Double(s.count - 1) * q + 0.5), s.count - 1)]
     }
 
-    /// 误差 ≤ 1 m 的比例
+    /// Share of errors ≤ 1 m
     public var within1m: Double? { errors.isEmpty ? nil : Double(errors.filter { $0 <= 100 }.count) / Double(errors.count) }
 
     public var summary: String {
         guard let m = percentile(0.5), let p = percentile(0.9) else {
-            return pathCm > 0 ? "走了 \(Int(pathCm / 100)) m，还没定位成功" : "还没有数据"
+            return pathCm > 0 ? L("accuracy.notFixedYet", "Walked {0} m, not located yet", Int(pathCm / 100)) : L("accuracy.noData", "No data yet")
         }
-        return "中位 \(Int(m)) cm · P90 \(Int(p)) cm · ≤1 m \(Int((within1m ?? 0) * 100))% · 跳 \(jumps) 次 · 首次定位走了 \(Int((firstFixPathCm ?? 0) / 100)) m"
+        return L("accuracy.summary", "Median {0} cm · P90 {1} cm · ≤1 m {2}% · {3} jumps · first fix after {4} m", Int(m), Int(p), Int((within1m ?? 0) * 100), jumps, Int((firstFixPathCm ?? 0) / 100))
     }
 }

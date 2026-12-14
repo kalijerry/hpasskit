@@ -11,7 +11,7 @@ let package = Package(
         .executable(name: "hpass-build", targets: ["hpass-build"]),
     ],
     targets: [
-        // 地图包的 zlib（raw DEFLATE）：苹果平台用 Foundation，Linux 用系统 zlib（apt install zlib1g-dev）
+        // zlib (raw DEFLATE) for map packages: Foundation on Apple platforms, system zlib on Linux (apt install zlib1g-dev)
         .systemLibrary(name: "CZlib", path: "Sources/CZlib"),
         .target(name: "HPASSKit", dependencies: [.target(name: "CZlib", condition: .when(platforms: [.linux]))]),
         .executableTarget(name: "hpass-replay", dependencies: ["HPASSKit"]),

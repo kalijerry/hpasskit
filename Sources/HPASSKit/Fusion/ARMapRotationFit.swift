@@ -1,16 +1,16 @@
 import Foundation
 
-/// 从「同一时刻的 ARKit 位置 a 和地图位置 m」这些点对，估 ARKit → 地图的旋转 φ（map ≈ p + R(φ)(a − a0)）。
+/// Estimates the ARKit → map rotation φ (map ≈ p + R(φ)(a − a0)) from pairs of "ARKit position a and map position m at the same moment".
 ///
-/// 用在不知道起始朝向的场合：自动定位（冷启动）收敛后，地磁给出地图位置，ARKit 给出自己的位置，
-/// 两段轨迹一比就知道差多少度。最小二乘（二维 Procrustes）：φ = atan2(Σ a×m, Σ a·m)，a、m 都去掉均值。
-/// 要求最近一段路有足够的长度（默认 3 m）且不是原地打转。
+/// Used when the initial heading is unknown: after auto-locate (cold start) converges, magnetics give the map position and ARKit its own position;
+/// comparing the two tracks gives the angle between them. Least squares (2D Procrustes): φ = atan2(Σ a×m, Σ a·m), with a and m mean-centred.
+/// Needs a recent stretch of enough length (3 m by default) that is not turning on the spot.
 public final class ARMapRotationFit {
-    /// 只用最近这么长路程（cm）的点对
+    /// Only pairs from this much recent distance (cm) are used
     public var windowCm = 1000.0
-    /// 至少要这么长（cm）才给结果
+    /// Gives a result only after at least this much (cm)
     public var minSpanCm = 300.0
-    /// 点对之间至少隔多远（cm）
+    /// Minimum spacing between pairs (cm)
     public var stepCm = 20.0
 
     private var pairs: [(a: Point2, m: Point2, s: Double)] = []
@@ -27,20 +27,20 @@ public final class ARMapRotationFit {
         if let last = pairs.last {
             let d = a.distance(to: last.a)
             guard d >= stepCm else { return }
-            guard d < 300 else { reset(); pairs.append((a, m, 0)); return }   // ARKit 坐标系重置
+            guard d < 300 else { reset(); pairs.append((a, m, 0)); return }   // ARKit frame reset
             path += d
         }
         pairs.append((a, m, path))
         while let f = pairs.first, path - f.s > windowCm { pairs.removeFirst() }
     }
 
-    /// 窗口里 ARKit 轨迹的外接尺寸（cm）
+    /// Bounding size of the ARKit track in the window (cm)
     public var spanCm: Double {
         guard let f = pairs.first, let l = pairs.last else { return 0 }
         return f.a.distance(to: l.a)
     }
 
-    /// ARKit → 地图的旋转（弧度）；数据不够时为 nil。
+    /// ARKit → map rotation (radians); nil without enough data.
     public var phi: Double? {
         guard pairs.count >= 8, spanCm >= minSpanCm else { return nil }
         let n = Double(pairs.count)

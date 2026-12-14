@@ -1,35 +1,35 @@
 import Foundation
 
-/// 云端融合的质量筛选：融合不是把会话简单拼起来，而是只留可信的数据。
+/// Quality screening for cloud fusion: fusion does not just concatenate sessions, it keeps only trustworthy data.
 ///
-/// 每个建图会话按时间切成 10 秒一段，每段用两种独立的证据检查「轨迹位置对不对」：
+/// Each survey session is cut into 10 s windows; each window is checked with two independent kinds of evidence for "is the track position right":
 ///
-/// 1. **标签**：强信号（≥ −78 dBm）的标签基本就在人旁边。把这段里所有强读数对应的标签位置（标签位置表里的货架）
-///    和当时轨迹上的人位置比，距离中位数 > bleMaxMedianCm 说明轨迹偏了（实测偏航的一段：12～18 m；正常：约 2 m）。
-///    标签表个别不准不影响（取中位）。
-/// 2. **磁场**：和别的会话（已减掉各自整体偏移）在同一格的磁场比，这段的中位残差 > magMaxResidualUT 说明
-///    位置对不上或者这段磁场有问题。没有重叠的段不判断。
+/// 1. **Tags**: a tag with a strong signal (≥ −78 dBm) is essentially next to the person. Compare the positions of all strongly read tags in the window (shelves in the tag table)
+///    with the person's track position at the time; a median distance > bleMaxMedianCm means the track drifted (a measured drifting window: 12–18 m; normal: about 2 m).
+///    Individual table errors do not matter (median).
+/// 2. **Field**: compare with other sessions (each with its overall offset removed) in the same cells; a window median residual > magMaxResidualUT means
+///    the position does not match or the field in this window is bad. Windows without overlap are not judged.
 ///
-/// 处理：
-/// - 不合格的段连同前后各一段（漂移在被看出来之前就开始了）丢掉，磁场和蓝牙都不用；
-/// - 能判断的段里不合格的超过 maxBadFraction（且至少 minBadToReject 段），整个会话不用（轨迹整体不可信）；
-/// - 太短的会话（路程 < minPathCm 或合格样本 < minGoodSamples）不用。
+/// Handling:
+/// - failing windows are dropped together with one window on each side (drift starts before it is visible); neither field nor BLE is used;
+/// - if failing windows exceed maxBadFraction of the judged ones (and at least minBadToReject), the whole session is unused (the track is untrustworthy overall);
+/// - too-short sessions (path < minPathCm or passing samples < minGoodSamples) are unused.
 public final class SessionQualityGate {
     public struct Report: Codable {
         public var name: String
         public var kept: Bool
-        /// 不用的原因（整个会话不用时）
+        /// Why the session is unused (when the whole session is unused)
         public var reason: String?
         public var windows: Int
-        /// 能判断的段（有足够强读数或磁场重叠）
+        /// Judged windows (enough strong readings or field overlap)
         public var judged: Int
         public var bad: Int
-        /// 丢掉的段（含前后扩展），相对会话开始的秒数
+        /// Dropped windows (including the extension on each side), seconds from session start
         public var droppedSpans: [[Int]]
-        /// 各段标签距离中位数的中位（m）、最差一段（m）
+        /// Median over windows of the median tag distance (m), and the worst window (m)
         public var bleMedianM: Double?
         public var bleWorstM: Double?
-        /// 磁场残差：各段中位的中位（µT）、最差一段
+        /// Field residual: median of window medians (µT), and the worst window
         public var magResidualUT: Double?
         public var magWorstUT: Double?
         public var pathM: Double
@@ -42,25 +42,25 @@ public final class SessionQualityGate {
     public var magMinSamples = 30
     public var magMaxResidualUT = 5.0
     public var maxBadFraction = 0.3
-    /// 整个会话不用至少要这么多段不合格（再加上比例超过 maxBadFraction）
+    /// At least this many failing windows to discard a whole session (in addition to exceeding maxBadFraction)
     public var minBadToReject = 2
     public var signMaxCm = 300.0
     public var minPathCm = 2000.0
     public var minGoodSamples = 300
 
-    /// 标签 → 位置（标签位置表对上的货架中心）
+    /// Tag → position (shelf centre matched from the tag location table)
     public let tagPositions: [String: Point2]
 
     public init(tagPositions: [String: Point2]) { self.tagPositions = tagPositions }
 
-    /// 一个会话的结果：报告 + 保留哪些时刻（nil = 整个不用）
+    /// Result for one session: report + which times to keep (nil = discard all)
     public struct Verdict {
         public var report: Report
         public var keep: ((Int64) -> Bool)?
     }
 
-    /// - track: 对齐后的轨迹；ble: 这个会话的蓝牙读数
-    /// - mag: 这个会话每个样本（时间、位置、减掉整体偏移后的磁场）和「别的会话」的图（没有就 nil）
+    /// - track: aligned track; ble: this session's BLE readings
+    /// - mag: each sample of this session (time, position, field with overall offset removed) and the map of "other sessions" (nil if none)
     public func evaluate(name: String, track: [(tMs: Int64, p: Point2)], ble: [BLESample],
                          mag: [(tMs: Int64, p: Point2, f: MagneticFeature)], others: MagneticFieldBuilder.Snapshot?,
                          othersBuilder: MagneticFieldBuilder?,
@@ -71,14 +71,14 @@ public final class SessionQualityGate {
             if d < 300 { path += d }
         }
         guard let t0 = track.first?.tMs, let t1 = track.last?.tMs, t1 > t0 else {
-            return Verdict(report: Report(name: name, kept: false, reason: "没有轨迹", windows: 0, judged: 0, bad: 0,
+            return Verdict(report: Report(name: name, kept: false, reason: L("sessionQuality.noTrack", "No track"), windows: 0, judged: 0, bad: 0,
                                           droppedSpans: [], pathM: 0), keep: nil)
         }
         let wms = windowMs
         let nw = Int((t1 - t0) / wms) + 1
         func win(_ t: Int64) -> Int? { t < t0 || t > t1 ? nil : Int((t - t0) / wms) }
 
-        // 1. 标签
+        // 1. Tags
         let times = track.map(\.tMs)
         func posAt(_ t: Int64) -> Point2? {
             var lo = 0, hi = times.count - 1
@@ -92,9 +92,9 @@ public final class SessionQualityGate {
             guard let tp = tagPositions[b.id], let w = win(b.tMs), let p = posAt(b.tMs) else { continue }
             bleD[w].append(p.distance(to: tp))
         }
-        // 2. 磁场
-        // 会话之间磁场整体水平差 10～16 µT（没有足够重叠时融合解不出来），所以先用全部重叠样本的中位差
-        // 估出这个会话相对别的会话的整体偏移，减掉后再看每段的残差（比的是形状）
+        // 2. Field
+        // Sessions differ by 10–16 µT in overall level (fusion cannot solve it without enough overlap), so first estimate this session's overall offset against the others
+        // from the median difference over all overlapping samples, remove it, then look at each window's residual (comparing shape)
         func med(_ a: [Double]) -> Double { let s = a.sorted(); return s[s.count / 2] }
         var magR = [[Double]](repeating: [], count: nw)
         if let o = others, let ob = othersBuilder {
@@ -108,7 +108,7 @@ public final class SessionQualityGate {
                 for x in diffs { magR[x.w].append(abs(x.d - off)) }
             }
         }
-        // 3. 货架标签：读到标签时人离那段货架前的区域超过 signMaxCm，这段轨迹就是错的（标签是确定的，不靠信号强弱猜）
+        // 3. Shelf signs: if the person is more than signMaxCm from the area in front of the shelf section when its sign is read, the track is wrong here (signs are certain, no guessing from signal strength)
         var signD = [[Double]](repeating: [], count: nw)
         for sg in signs {
             guard let w = win(sg.tMs), let p = posAt(sg.tMs) else { continue }
@@ -146,12 +146,12 @@ public final class SessionQualityGate {
         }
         let goodSamples = mag.filter { win($0.tMs).map { !drop[$0] } ?? false }.count
         var reason: String?
-        if path < minPathCm { reason = String(format: "太短（路程 %.0f m）", path / 100) }
-        // 至少 2 段不合格才整个不用：走廊短采一遍只有 3～4 段能判断，1 段对不上（拐弯、某处磁场乱）就扔掉整遍太狠，
-        // 那一段连同前后已经丢掉了（11/12 走廊采集：残差中位 1.2 µT 的一遍因为 3 段里 1 段不合格被整个丢掉）
+        if path < minPathCm { reason = L("quality.reject.tooShort", "Too short (path {0} m)", String(format: "%.0f", path / 100)) }
+        // Need at least 2 failing windows to discard a whole session: a short corridor pass has only 3–4 judged windows, and dropping the whole pass for one mismatch (a turn, a messy spot) is too harsh;
+        // that window and its neighbours are already dropped (corridor survey on 11/12: a pass with 1.2 µT median residual was discarded because 1 of 3 windows failed)
         else if judged > 0 && nBad >= minBadToReject && Double(nBad) / Double(judged) > maxBadFraction {
-            reason = "轨迹不可信：能判断的 \(judged) 段里 \(nBad) 段位置对不上（标签 / 磁场）"
-        } else if goodSamples < minGoodSamples { reason = "合格样本太少（\(goodSamples) 个）" }
+            reason = L("sessionQuality.untrusted", "Track not trustworthy: {1} of {0} judged windows disagree (tags / field)", judged, nBad)
+        } else if goodSamples < minGoodSamples { reason = L("sessionQuality.fewSamples", "Too few passing samples ({0})", goodSamples) }
         let rep = Report(name: name, kept: reason == nil, reason: reason, windows: nw, judged: judged, bad: nBad,
                          droppedSpans: spans,
                          bleMedianM: bleMeds.isEmpty ? nil : (med(bleMeds) / 10).rounded() / 10,

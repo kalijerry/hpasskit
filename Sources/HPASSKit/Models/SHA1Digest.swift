@@ -3,7 +3,7 @@ import Foundation
 import CryptoKit
 #endif
 
-/// SHA-1 摘要（只用于 uuid5 这类非安全用途）。苹果平台走 CryptoKit，其他平台（Windows / Linux 上编译评估工具）用纯 Swift 实现。
+/// SHA-1 digest (only for non-security uses such as uuid5). Apple platforms use CryptoKit; other platforms (building the eval tools on Windows / Linux) use a pure Swift implementation.
 enum SHA1Digest {
     static func hash(_ bytes: [UInt8]) -> [UInt8] {
         #if canImport(CryptoKit)
@@ -13,7 +13,7 @@ enum SHA1Digest {
         #endif
     }
 
-    /// FIPS 180-4 SHA-1。
+    /// FIPS 180-4 SHA-1.
     static func portable(_ input: [UInt8]) -> [UInt8] {
         var h0: UInt32 = 0x6745_2301, h1: UInt32 = 0xEFCD_AB89, h2: UInt32 = 0x98BA_DCFE
         var h3: UInt32 = 0x1032_5476, h4: UInt32 = 0xC3D2_E1F0
