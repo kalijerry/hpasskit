@@ -72,6 +72,8 @@ if startupStrideAdaptation && (arg("--motion") != "pdr-imu" || cli.contains("--s
     exit(2)
 }
 let sequenceRetrievalDiagnostics = cli.contains("--sequence-retrieval-diagnostics")
+// --posterior-modes: append a posterior_modes column to the track (x:y:heading bias rad:mass, |-separated, heaviest first)
+let posteriorModesOut = cli.contains("--posterior-modes")
 let sequenceAuditOut = arg("--sequence-audit-out")
 let sequenceAuditMinimumDistance = arg("--sequence-audit-min-cm").flatMap(Double.init)
 let resetAtMs = arg("--reset-at-ms").flatMap(Int64.init)
@@ -434,7 +436,7 @@ do {
     let retrievalColumns = sequenceRetrievalDiagnostics
         ? ",sequence_endpoint_count,sequence_retrieval_status,sequence_retrieval_method,sequence_search_index,sequence_search_poses,sequence_search_elapsed_ms" : ""
     var trackLines = ["session,run,t_ms,est_x,est_y,converged,unc_cm,ref_x,ref_y,room_id,room_mass,carry_mode,frozen,published,forced_reset,sequence_candidates,sequence_handoff"
-                      + retrievalColumns]
+                      + retrievalColumns + ",vector_handoff" + (posteriorModesOut ? ",posterior_modes" : "")]
     struct SequenceAuditEntry: Encodable {
         let session: String
         let observationMs: Int64?
@@ -554,7 +556,7 @@ do {
                                                   noReference: noReference,
                                                   blindTrack: blindTrack, resetAtMs: resetAtMs,
                                                   recoveryWarmStart: recoveryWarmStart,
-                                                  sequenceRetrievalDiagnostics: sequenceRetrievalDiagnostics,
+                                                  sequenceRetrievalDiagnostics: sequenceRetrievalDiagnostics, recordPosteriorModes: posteriorModesOut,
                                                   sequenceAuditMinimumDistanceCm: sequenceAuditMinimumDistance ?? 0,
                                                   onSequenceAudit: sequenceAuditOut == nil ? nil : { tMs, magneticSampleMs, audit in
                 auditEntry = SequenceAuditEntry(session: t.lastPathComponent, observationMs: tMs,
@@ -602,7 +604,9 @@ do {
                                   + "\(p.roomId ?? ""),\(p.roomId == nil ? "" : String(format: "%.3f", p.roomMass)),\(p.carryMode.rawValue),\(p.frozen ? 1 : 0),"
                                   + "\(p.published ? 1 : 0),\(p.forcedReset ? 1 : 0),"
                                   + p.sequenceCandidates.map { "\($0.x):\($0.y)" }.joined(separator: "|")
-                                  + ",\(p.sequenceHandoff ? 1 : 0)" + retrieval)
+                                  + ",\(p.sequenceHandoff ? 1 : 0)" + retrieval + ",\(p.vectorHandoff ? 1 : 0)"
+                                  + (posteriorModesOut ? "," + p.posteriorModes.map {
+                                      String(format: "%.0f:%.0f:%.3f:%.4f", $0.x, $0.y, $0.headingBias, $0.mass) }.joined(separator: "|") : ""))
             })
             if sequenceAuditOut != nil { sequenceAuditEntries.append(auditEntry) }
             if carryK {

@@ -254,6 +254,10 @@ public enum SessionEvaluator {
         public var inertialCoasting = false
         public var sequenceCandidates: [Point2] = []
         public var sequenceHandoff = false
+        /// The guarded three-axis cold-start assist handed a verified pose to the filter.
+        public var vectorHandoff = false
+        /// Posterior modes (x, y, heading bias rad, mass), only with `recordPosteriorModes`.
+        public var posteriorModes: [(x: Double, y: Double, headingBias: Double, mass: Double)] = []
         public var sequenceEndpointCount = 0
         public var sequenceRetrievalStatus = "inactive"
         public var sequenceRetrievalMethod = "none"
@@ -393,7 +397,7 @@ public enum SessionEvaluator {
                                 stepLengthScale: Double = 1, learnedStepScales: [CarryMode: Double] = [:],
                                 scaleDiagnostics: Bool = false, motionDiagnostics: Bool = false, posteriorStepScale: Bool = false,
                                 noReference: Bool = false, blindTrack: Bool = false, resetAtMs: Int64? = nil, recoveryWarmStart: Bool = false,
-                                sequenceRetrievalDiagnostics: Bool = false,
+                                sequenceRetrievalDiagnostics: Bool = false, recordPosteriorModes: Bool = false,
                                 sequenceAuditMinimumDistanceCm: Double = 0,
                                 onSequenceAudit: ((Int64, Int64?, SequenceRetrievalAudit) -> Void)? = nil,
                                 vectorPrior: VectorPrior? = nil,
@@ -582,6 +586,10 @@ public enum SessionEvaluator {
             tp.confidence = e?.confidence
             tp.sequenceCandidates = sh.localizer.sequenceDiagnostics()
             tp.sequenceHandoff = sh.localizer.sequenceHandoffOccurred
+            tp.vectorHandoff = sh.localizer.vectorHandoffOccurred
+            if recordPosteriorModes {
+                tp.posteriorModes = sh.localizer.posteriorModes().map { ($0.center.x, $0.center.y, $0.headingBias, $0.mass) }
+            }
             if sequenceRetrievalDiagnostics {
                 tp.sequenceEndpointCount = sh.localizer.sequenceEndpointCount
                 tp.sequenceRetrievalStatus = sh.localizer.sequenceRetrievalStatus

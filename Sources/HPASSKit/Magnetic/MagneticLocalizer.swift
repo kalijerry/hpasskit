@@ -3767,6 +3767,48 @@ public final class MagneticLocalizer {
         return e
     }
 
+    /// Diagnostics: up to `maxModes` posterior modes, heaviest first. Greedy: seed at the heaviest
+    /// 2 m bin of the particles not yet claimed, refine the centre within `clusterRadiusCm`, claim them.
+    /// `headingBias` is the weighted circular mean of the claimed particles' heading bias (radians).
+    public func posteriorModes(maxModes: Int = 5) -> [(center: Point2, headingBias: Double, mass: Double)] {
+        let n = xs.count
+        guard n > 0 else { return [] }
+        let mx = logw.max() ?? 0
+        var w = (0..<n).map { exp(logw[$0] - mx) }
+        let total = w.reduce(0, +)
+        guard total > 0, total.isFinite else { return [] }
+        let r2 = config.clusterRadiusCm * config.clusterRadiusCm
+        var out: [(center: Point2, headingBias: Double, mass: Double)] = []
+        for _ in 0..<maxModes {
+            var mass: [Int: Double] = [:], sumX: [Int: Double] = [:], sumY: [Int: Double] = [:]
+            for i in 0..<n where w[i] > 0 {
+                let k = Int(ys[i] / 200) * 100_000 + Int(xs[i] / 200)
+                mass[k, default: 0] += w[i]; sumX[k, default: 0] += w[i] * xs[i]; sumY[k, default: 0] += w[i] * ys[i]
+            }
+            guard let top = mass.max(by: { $0.value == $1.value ? $0.key > $1.key : $0.value < $1.value }),
+                  top.value > 1e-6 * total else { break }
+            var cx = sumX[top.key]! / top.value, cy = sumY[top.key]! / top.value
+            for _ in 0..<3 {
+                var sw = 0.0, sx = 0.0, sy = 0.0
+                for i in 0..<n where w[i] > 0 {
+                    let dx = xs[i] - cx, dy = ys[i] - cy
+                    if dx * dx + dy * dy <= r2 { sw += w[i]; sx += w[i] * xs[i]; sy += w[i] * ys[i] }
+                }
+                if sw > 0 { cx = sx / sw; cy = sy / sw }
+            }
+            var sw = 0.0, sc = 0.0, ss = 0.0
+            for i in 0..<n where w[i] > 0 {
+                let dx = xs[i] - cx, dy = ys[i] - cy
+                if dx * dx + dy * dy <= r2 {
+                    sw += w[i]; sc += w[i] * cos(bias[i]); ss += w[i] * sin(bias[i]); w[i] = 0
+                }
+            }
+            guard sw > 0 else { break }
+            out.append((Point2(cx, cy), atan2(ss, sc), sw / total))
+        }
+        return out
+    }
+
     /// Weighted circular statistics of heading offsets of particles in the main cluster (≤ clusterRadiusCm from center) (angles cannot be averaged arithmetically: ±179° would average to 0°).
     /// Multimodal: on a 36-bin (10°) histogram the ±30° window with the largest weight is the main peak; a window ≥ 90° from it with weight ≥ 0.2 makes it multimodal.
     func clusterHeadingBias(center: Point2) -> (mean: Double, sigma: Double, multimodal: Bool)? {
